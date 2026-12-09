@@ -16,6 +16,7 @@ import com.haris.clipai.data.ProjectStore
 import com.haris.clipai.data.SubtitleLanguage
 import com.haris.clipai.data.VideoImporter
 import com.haris.clipai.data.VideoProject
+import com.haris.clipai.export.ExportManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +30,7 @@ import kotlinx.coroutines.withContext
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = ProjectStore(app)
+    val exporter = ExportManager(app)
     private val prefs: SharedPreferences = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     private val _projects = MutableStateFlow<List<VideoProject>>(emptyList())
@@ -120,6 +122,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 store.save(emptyList())
             }
         }
+    }
+
+    override fun onCleared() {
+        exporter.cancel()
+        super.onCleared()
     }
 
     // ---------- Settings ----------

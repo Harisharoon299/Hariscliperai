@@ -27,6 +27,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.haris.clipai.ui.screens.ClipEditorScreen
 import com.haris.clipai.ui.screens.HistoryScreen
 import com.haris.clipai.ui.screens.HomeScreen
 import com.haris.clipai.ui.screens.ImportScreen
@@ -47,7 +48,9 @@ object Routes {
     const val HISTORY = "history"
     const val SETTINGS = "settings"
     const val PROJECT = "project/{id}"
+    const val CLIP = "clip/{id}"
     fun project(id: String) = "project/$id"
+    fun clip(id: String) = "clip/$id"
 }
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
@@ -153,6 +156,17 @@ fun AppNav(vm: AppViewModel) {
                 arguments = listOf(navArgument("id") { type = NavType.StringType })
             ) { backStack ->
                 ProjectScreen(
+                    vm = vm,
+                    id = backStack.arguments?.getString("id").orEmpty(),
+                    onBack = { nav.popBackStack() },
+                    onEdit = { nav.navigate(Routes.clip(it)) }
+                )
+            }
+            composable(
+                Routes.CLIP,
+                arguments = listOf(navArgument("id") { type = NavType.StringType })
+            ) { backStack ->
+                ClipEditorScreen(
                     vm = vm,
                     id = backStack.arguments?.getString("id").orEmpty(),
                     onBack = { nav.popBackStack() }

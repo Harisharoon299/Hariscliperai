@@ -48,7 +48,7 @@ private data class Module(val name: String, val detail: String, val phase: Int, 
 
 private val modules = listOf(
     Module("Video import", "Gallery / files, details and preview", 1, true),
-    Module("FFmpeg trim & export", "Cut, crop and export MP4", 2, false),
+    Module("Trim, crop & export", "Cut, 9:16 / 16:9 / 1:1 reframe, speed, MP4", 2, true),
     Module("AI subtitles", "Whisper — Urdu, Hindi, English", 3, false),
     Module("Facecam detection & smart crop", "OpenCV vertical framing", 4, false),
     Module("AI highlight detection", "Audio peaks and chat activity", 5, false),

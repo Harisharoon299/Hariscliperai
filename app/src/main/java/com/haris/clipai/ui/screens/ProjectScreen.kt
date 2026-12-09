@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +48,7 @@ import androidx.media3.ui.PlayerView
 import com.haris.clipai.data.VideoProject
 import com.haris.clipai.ui.AppViewModel
 import com.haris.clipai.ui.components.AppCard
+import com.haris.clipai.ui.components.NeonButton
 import com.haris.clipai.ui.theme.Danger
 import com.haris.clipai.ui.theme.Neon
 import com.haris.clipai.ui.theme.TextSecondary
@@ -55,7 +57,7 @@ import com.haris.clipai.util.formatDuration
 import com.haris.clipai.util.formatSize
 
 @Composable
-fun ProjectScreen(vm: AppViewModel, id: String, onBack: () -> Unit) {
+fun ProjectScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: (String) -> Unit) {
     val projects by vm.projects.collectAsStateWithLifecycle()
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val project = projects.firstOrNull { it.id == id }
@@ -95,6 +97,12 @@ fun ProjectScreen(vm: AppViewModel, id: String, onBack: () -> Unit) {
                     project.uri,
                     Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(16.dp))
                 )
+            }
+            item {
+                NeonButton(
+                    "Trim, crop & export", Modifier.fillMaxWidth(),
+                    icon = Icons.Filled.ContentCut
+                ) { onEdit(project.id) }
             }
             item { DetailsCard(project) }
         }
