@@ -17,4 +17,4 @@ jobs:
           git config user.email "actions@github.com"
           git add -A
           git commit -m "Unzip Phase 1 project"
-          git push to
+          git push origin HEAD:main
