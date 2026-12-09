@@ -30,12 +30,12 @@ import kotlinx.coroutines.delay
 fun SplashScreen(onDone: () -> Unit) {
     val scale = remember { Animatable(0.6f) }
     val alpha = remember { Animatable(0f) }
-    val finish by rememberUpdatedState(onDone)
+    val finish = rememberUpdatedState(onDone)
     LaunchedEffect(Unit) {
         alpha.animateTo(1f, tween(400))
         scale.animateTo(1f, tween(500, easing = FastOutSlowInEasing))
         delay(450)
-        finish()
+        finish.value.invoke()
     }
     Column(
         Modifier.fillMaxSize(),
