@@ -79,6 +79,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.haris.clipai.data.AspectRatio
 import com.haris.clipai.data.VideoProject
+import com.haris.clipai.captions.CaptionRenderer
+import com.haris.clipai.export.CaptionExport
 import com.haris.clipai.export.ClipParams
 import com.haris.clipai.export.CropMath
 import com.haris.clipai.export.ExportState
@@ -97,7 +99,12 @@ import kotlinx.coroutines.delay
 private const val MAX_CLIP_MS = 180_000L
 
 @Composable
-fun ClipEditorScreen(vm: AppViewModel, id: String, onBack: () -> Unit) {
+fun ClipEditorScreen(
+    vm: AppViewModel,
+    id: String,
+    onBack: () -> Unit,
+    onSubtitles: (Long, Long, String) -> Unit
+) {
     val projects by vm.projects.collectAsStateWithLifecycle()
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val project = projects.firstOrNull { it.id == id }
@@ -109,16 +116,25 @@ fun ClipEditorScreen(vm: AppViewModel, id: String, onBack: () -> Unit) {
         }
         return
     }
-    ClipEditorContent(vm, project, onBack)
+    ClipEditorContent(vm, project, onBack, onSubtitles)
 }
 
 @Composable
-private fun ClipEditorContent(vm: AppViewModel, project: VideoProject, onBack: () -> Unit) {
+private fun ClipEditorContent(
+    vm: AppViewModel,
+    project: VideoProject,
+    onBack: () -> Unit,
+    onSubtitles: (Long, Long, String) -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val view = LocalView.current
     val settings by vm.settings.collectAsStateWithLifecycle()
     val exportState by vm.exporter.state.collectAsStateWithLifecycle()
+    val docs by vm.captionDocs.collectAsStateWithLifecycle()
+    val capStyle by vm.captionStyle.collectAsStateWithLifecycle()
+    val capDoc = docs[project.id]
+    LaunchedEffect(project.id) { vm.loadCaptions(project.id) }
 
     val duration = project.durationMs
     val minLen = minOf(1000L, duration)
@@ -142,6 +158,7 @@ private fun ClipEditorContent(vm: AppViewModel, project: VideoProject, onBack: (
     var position by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var burn by remember { mutableStateOf(true) }
 
     val player = remember(project.uri) {
         ExoPlayer.Builder(context).build().apply {
@@ -199,9 +216,14 @@ private fun ClipEditorContent(vm: AppViewModel, project: VideoProject, onBack: (
     fun begin() {
         player.pause()
         notice = null
+        val captions = if (burn && capDoc != null && capDoc.words.isNotEmpty()) {
+            val outW = plan?.outW ?: project.width
+            val outH = plan?.outH ?: project.height
+            CaptionExport(CaptionRenderer(capDoc, capStyle, outW, outH), capStyle.positionY)
+        } else null
         vm.exporter.start(
             project,
-            ClipParams(startMs, endMs, ratio, focusX, focusY, speed, mute)
+            ClipParams(startMs, endMs, ratio, focusX, focusY, speed, mute, captions)
         )
     }
 
@@ -367,6 +389,40 @@ private fun ClipEditorContent(vm: AppViewModel, project: VideoProject, onBack: (
                     "Final length: " + formatDuration(((endMs - startMs) / speed).toLong()),
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium
                 )
+            }
+        }
+
+        item {
+            AppCard(Modifier.fillMaxWidth()) {
+                Text("Subtitles", style = MaterialTheme.typography.titleMedium)
+                if (capDoc == null) {
+                    Text(
+                        "No subtitles yet. Generate them with on-device Whisper (Urdu, Hindi, English).",
+                        color = TextSecondary, style = MaterialTheme.typography.bodyMedium
+                    )
+                } else {
+                    val covered = capDoc.words.count { it.endMs > startMs && it.startMs < endMs }
+                    Text(
+                        "${capDoc.words.size} words · ${formatDuration(capDoc.rangeStartMs)}–" +
+                            "${formatDuration(capDoc.rangeEndMs)} · $covered inside this clip",
+                        color = TextSecondary, style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Burn subtitles into video", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = burn, onCheckedChange = { burn = it },
+                            colors = SwitchDefaults.colors(checkedTrackColor = Neon, checkedThumbColor = Ink)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { player.pause(); onSubtitles(startMs, endMs, ratio.name) }) {
+                    Text(if (capDoc == null) "Generate subtitles" else "Edit subtitles", color = Neon)
+                }
             }
         }
 

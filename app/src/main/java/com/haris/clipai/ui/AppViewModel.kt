@@ -9,6 +9,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.haris.clipai.ai.ModelManager
+import com.haris.clipai.ai.SubtitleEngine
+import com.haris.clipai.ai.WhisperModel
+import com.haris.clipai.captions.CaptionDoc
+import com.haris.clipai.captions.CaptionStore
+import com.haris.clipai.captions.CaptionStyle
 import com.haris.clipai.data.AppSettings
 import com.haris.clipai.data.AspectRatio
 import com.haris.clipai.data.ImportUiState
@@ -108,6 +114,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _projects.value = rest
             withContext(Dispatchers.IO) {
                 VideoImporter.release(getApplication<Application>(), target)
+                captionStore.delete(target.id)
                 store.save(rest)
             }
         }
@@ -118,13 +125,82 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val all = _projects.value
             _projects.value = emptyList()
             withContext(Dispatchers.IO) {
-                all.forEach { VideoImporter.release(getApplication<Application>(), it) }
+                all.forEach {
+                    VideoImporter.release(getApplication<Application>(), it)
+                    captionStore.delete(it.id)
+                }
                 store.save(emptyList())
             }
         }
     }
 
+    // ---------- Subtitles ----------
+
+    private val captionStore = CaptionStore(app)
+    val models = ModelManager(app)
+    val subtitles = SubtitleEngine(app, viewModelScope, models)
+
+    private val _captionDocs = MutableStateFlow<Map<String, CaptionDoc>>(emptyMap())
+    val captionDocs: StateFlow<Map<String, CaptionDoc>> = _captionDocs.asStateFlow()
+
+    private val _captionStyle = MutableStateFlow(readStyle())
+    val captionStyle: StateFlow<CaptionStyle> = _captionStyle.asStateFlow()
+
+    fun loadCaptions(projectId: String) {
+        viewModelScope.launch {
+            val d = withContext(Dispatchers.IO) { captionStore.load(projectId) }
+            if (d != null) _captionDocs.update { it + (projectId to d) }
+        }
+    }
+
+    fun saveCaptions(doc: CaptionDoc) {
+        _captionDocs.update { it + (doc.projectId to doc) }
+        viewModelScope.launch(Dispatchers.IO) { captionStore.save(doc) }
+    }
+
+    fun deleteCaptions(projectId: String) {
+        _captionDocs.update { it - projectId }
+        viewModelScope.launch(Dispatchers.IO) { captionStore.delete(projectId) }
+    }
+
+    fun generateSubtitles(
+        project: VideoProject,
+        startMs: Long,
+        endMs: Long,
+        language: SubtitleLanguage,
+        model: WhisperModel
+    ) {
+        subtitles.start(project, startMs, endMs, language, model) { doc -> saveCaptions(doc) }
+    }
+
+    fun updateStyle(s: CaptionStyle) {
+        prefs.edit()
+            .putFloat("cs_size", s.sizePct)
+            .putInt("cs_text", s.textColor)
+            .putInt("cs_hl", s.highlightColor)
+            .putFloat("cs_posy", s.positionY)
+            .putInt("cs_wpl", s.wordsPerLine)
+            .putInt("cs_font", s.font)
+            .putBoolean("cs_anim", s.animated)
+            .apply()
+        _captionStyle.value = s
+    }
+
+    private fun readStyle(): CaptionStyle {
+        val d = CaptionStyle()
+        return CaptionStyle(
+            sizePct = prefs.getFloat("cs_size", d.sizePct),
+            textColor = prefs.getInt("cs_text", d.textColor),
+            highlightColor = prefs.getInt("cs_hl", d.highlightColor),
+            positionY = prefs.getFloat("cs_posy", d.positionY),
+            wordsPerLine = prefs.getInt("cs_wpl", d.wordsPerLine),
+            font = prefs.getInt("cs_font", d.font),
+            animated = prefs.getBoolean("cs_anim", d.animated)
+        )
+    }
+
     override fun onCleared() {
+        subtitles.cancel()
         exporter.cancel()
         super.onCleared()
     }

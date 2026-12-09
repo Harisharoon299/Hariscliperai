@@ -10,6 +10,11 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.effect.Crop
+import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.TextureOverlay
+import com.google.common.collect.ImmutableList
+import com.haris.clipai.captions.CaptionOverlay
+import com.haris.clipai.captions.CaptionRenderer
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
@@ -25,6 +30,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
+data class CaptionExport(val renderer: CaptionRenderer, val positionY: Float)
+
 data class ClipParams(
     val startMs: Long,
     val endMs: Long,
@@ -32,7 +39,8 @@ data class ClipParams(
     val focusX: Float,
     val focusY: Float,
     val speed: Float,
-    val mute: Boolean
+    val mute: Boolean,
+    val captions: CaptionExport? = null
 )
 
 sealed interface ExportState {
@@ -88,6 +96,10 @@ class ExportManager(private val app: Application) {
             if (p.speed != 1f) {
                 videoEffects += SpeedChangeEffect(p.speed)
                 audioProcessors += SonicAudioProcessor().apply { setSpeed(p.speed) }
+            }
+            p.captions?.let { c ->
+                val overlay = CaptionOverlay(c.renderer, p.startMs, p.speed, c.positionY)
+                videoEffects += OverlayEffect(ImmutableList.of<TextureOverlay>(overlay))
             }
 
             val edited = EditedMediaItem.Builder(item)

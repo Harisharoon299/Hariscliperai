@@ -35,6 +35,7 @@ import com.haris.clipai.ui.screens.OnboardingScreen
 import com.haris.clipai.ui.screens.ProjectScreen
 import com.haris.clipai.ui.screens.SettingsScreen
 import com.haris.clipai.ui.screens.SplashScreen
+import com.haris.clipai.ui.screens.SubtitleScreen
 import com.haris.clipai.ui.theme.Charcoal
 import com.haris.clipai.ui.theme.Neon
 import com.haris.clipai.ui.theme.NeonDim
@@ -49,8 +50,10 @@ object Routes {
     const val SETTINGS = "settings"
     const val PROJECT = "project/{id}"
     const val CLIP = "clip/{id}"
+    const val SUBTITLES = "subtitles/{id}/{start}/{end}/{ratio}"
     fun project(id: String) = "project/$id"
     fun clip(id: String) = "clip/$id"
+    fun subtitles(id: String, start: Long, end: Long, ratio: String) = "subtitles/$id/$start/$end/$ratio"
 }
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
@@ -166,9 +169,29 @@ fun AppNav(vm: AppViewModel) {
                 Routes.CLIP,
                 arguments = listOf(navArgument("id") { type = NavType.StringType })
             ) { backStack ->
+                val pid = backStack.arguments?.getString("id").orEmpty()
                 ClipEditorScreen(
                     vm = vm,
-                    id = backStack.arguments?.getString("id").orEmpty(),
+                    id = pid,
+                    onBack = { nav.popBackStack() },
+                    onSubtitles = { s, e, r -> nav.navigate(Routes.subtitles(pid, s, e, r)) }
+                )
+            }
+            composable(
+                Routes.SUBTITLES,
+                arguments = listOf(
+                    navArgument("id") { type = NavType.StringType },
+                    navArgument("start") { type = NavType.LongType },
+                    navArgument("end") { type = NavType.LongType },
+                    navArgument("ratio") { type = NavType.StringType }
+                )
+            ) { b ->
+                SubtitleScreen(
+                    vm = vm,
+                    id = b.arguments?.getString("id").orEmpty(),
+                    startMs = b.arguments?.getLong("start") ?: 0L,
+                    endMs = b.arguments?.getLong("end") ?: 0L,
+                    ratioName = b.arguments?.getString("ratio").orEmpty(),
                     onBack = { nav.popBackStack() }
                 )
             }

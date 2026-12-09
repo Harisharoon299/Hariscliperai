@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -104,6 +105,25 @@ fun SettingsScreen(vm: AppViewModel) {
                     onClick = { confirmClear = true },
                     enabled = projects.isNotEmpty()
                 ) { Text("Delete all projects", color = if (projects.isNotEmpty()) Danger else TextSecondary) }
+            }
+        }
+
+        item {
+            var modelsRefresh by remember { mutableIntStateOf(0) }
+            val modelsSize by produceState(0L, projects, modelsRefresh) {
+                value = withContext(Dispatchers.IO) { vm.models.totalBytes() }
+            }
+            AppCard(Modifier.fillMaxWidth()) {
+                Text("Subtitle models", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Text("Downloaded: ${formatSize(modelsSize)}", style = MaterialTheme.typography.bodyMedium)
+                Text("Models are downloaded once from Hugging Face (free, no account) and stay on your phone.",
+                    color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { vm.models.deleteAll(); modelsRefresh++ },
+                    enabled = modelsSize > 0
+                ) { Text("Delete downloaded models", color = if (modelsSize > 0) Danger else TextSecondary) }
             }
         }
 
