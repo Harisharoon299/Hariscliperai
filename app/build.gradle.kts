@@ -3,28 +3,6 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// The face model is fetched at build time (OpenCV's own Haar cascade, Apache 2.0).
-val faceAssetsDir = layout.buildDirectory.dir("generated/faceassets")
-
-val downloadFaceModel by tasks.registering {
-    val outFile = faceAssetsDir.get().file("haarcascade_frontalface_default.xml").asFile
-    outputs.file(outFile)
-    doLast {
-        if (!outFile.exists() || outFile.length() < 1000L) {
-            try {
-                outFile.parentFile.mkdirs()
-                java.net.URL(
-                    "https://raw.githubusercontent.com/opencv/opencv/4.10.0/data/haarcascades/haarcascade_frontalface_default.xml"
-                ).openStream().use { input -> outFile.outputStream().use { input.copyTo(it) } }
-            } catch (e: Exception) {
-                outFile.delete()
-                logger.warn("Could not download the face model: ${e.message}")
-            }
-        }
-    }
-}
-tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(downloadFaceModel) }
-
 android {
     namespace = "com.haris.clipai"
     compileSdk = 34
@@ -76,10 +54,6 @@ android {
             "-opt-in=androidx.media3.common.util.UnstableApi",
             "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api"
         )
-    }
-
-    sourceSets {
-        getByName("main") { assets.srcDir(faceAssetsDir) }
     }
 
     buildFeatures { compose = true }

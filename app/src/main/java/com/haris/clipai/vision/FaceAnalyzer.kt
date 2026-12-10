@@ -25,6 +25,8 @@ import org.opencv.imgproc.Imgproc
 import org.opencv.objdetect.CascadeClassifier
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -81,19 +83,47 @@ class FaceAnalyzer(private val app: Application, private val scope: CoroutineSco
     private fun prepareCascade(): File {
         val f = File(app.filesDir, "vision/haar_face.xml")
         f.parentFile?.mkdirs()
-        if (!f.exists() || f.length() < 1000L) {
+        if (f.exists() && f.length() > 100_000L) return f
+
+        val urls = listOf(
+            "https://raw.githubusercontent.com/opencv/opencv/4.10.0/data/haarcascades/haarcascade_frontalface_default.xml",
+            "https://raw.githubusercontent.com/opencv/opencv/4.x/data/haarcascades/haarcascade_frontalface_default.xml"
+        )
+        var lastError = "unknown error"
+        for (u in urls) {
+            val tmp = File(f.parentFile, "haar_face.xml.part")
             try {
-                app.assets.open("haarcascade_frontalface_default.xml").use { input ->
-                    f.outputStream().use { input.copyTo(it) }
+                val conn = URL(u).openConnection() as HttpURLConnection
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 30_000
+                try {
+                    if (conn.responseCode != 200) {
+                        lastError = "HTTP " + conn.responseCode
+                        continue
+                    }
+                    conn.inputStream.use { input ->
+                        tmp.outputStream().use { out -> input.copyTo(out) }
+                    }
+                } finally {
+                    conn.disconnect()
                 }
+                val headBytes = ByteArray(5)
+                val got = tmp.inputStream().use { it.read(headBytes) }
+                val head = if (got > 0) String(headBytes, 0, got, Charsets.UTF_8) else ""
+                if (tmp.length() > 100_000L && head.startsWith("<?xml")) {
+                    if (f.exists()) f.delete()
+                    if (tmp.renameTo(f)) return f
+                }
+                lastError = "invalid file"
             } catch (e: IOException) {
-                throw IllegalStateException(
-                    "The face model is missing from this build. It is downloaded while building, " +
-                        "so run the GitHub build again with internet access."
-                )
+                lastError = e.message ?: "network error"
+            } finally {
+                tmp.delete()
             }
         }
-        return f
+        throw IllegalStateException(
+            "Could not download the face model ($lastError). Check your internet connection and try again."
+        )
     }
 
     private fun frameAt(r: MediaMetadataRetriever, tMs: Long, w: Int, h: Int): Bitmap? {
