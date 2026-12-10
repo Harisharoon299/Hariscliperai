@@ -10,6 +10,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.effect.Crop
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.TextureOverlay
 import com.google.common.collect.ImmutableList
@@ -25,6 +26,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.haris.clipai.data.VideoProject
+import com.haris.clipai.vision.FramingPath
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,7 +42,8 @@ data class ClipParams(
     val focusY: Float,
     val speed: Float,
     val mute: Boolean,
-    val captions: CaptionExport? = null
+    val captions: CaptionExport? = null,
+    val framing: FramingPath? = null
 )
 
 sealed interface ExportState {
@@ -83,7 +86,13 @@ class ExportManager(private val app: Application) {
             val videoEffects = mutableListOf<Effect>()
             val audioProcessors = mutableListOf<AudioProcessor>()
 
-            CropMath.plan(project.width, project.height, p.ratio, p.focusX, p.focusY)?.let { plan ->
+            val framing = p.framing
+            if (framing != null) {
+                videoEffects += MatrixTransformation { tUs -> framing.matrixAt(p.startMs + tUs / 1000) }
+                videoEffects += Presentation.createForWidthAndHeight(
+                    framing.outW, framing.outH, Presentation.LAYOUT_STRETCH_TO_FIT
+                )
+            } else CropMath.plan(project.width, project.height, p.ratio, p.focusX, p.focusY)?.let { plan ->
                 val l = -1f + 2f * plan.left
                 val r = -1f + 2f * (plan.left + plan.w)
                 val t = 1f - 2f * plan.top

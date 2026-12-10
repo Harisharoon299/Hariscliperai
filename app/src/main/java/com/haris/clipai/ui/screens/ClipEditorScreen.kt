@@ -89,6 +89,10 @@ import com.haris.clipai.ui.AppViewModel
 import com.haris.clipai.ui.components.AppCard
 import com.haris.clipai.ui.components.NeonButton
 import com.haris.clipai.ui.theme.Danger
+import com.haris.clipai.vision.FaceKind
+import com.haris.clipai.vision.FaceState
+import com.haris.clipai.vision.FaceTrack
+import com.haris.clipai.vision.SmartCrop
 import com.haris.clipai.ui.theme.Ink
 import com.haris.clipai.ui.theme.Neon
 import com.haris.clipai.ui.theme.NeonDim
@@ -134,6 +138,9 @@ private fun ClipEditorContent(
     val docs by vm.captionDocs.collectAsStateWithLifecycle()
     val capStyle by vm.captionStyle.collectAsStateWithLifecycle()
     val capDoc = docs[project.id]
+    val tracks by vm.faceTracks.collectAsStateWithLifecycle()
+    val faceState by vm.faces.state.collectAsStateWithLifecycle()
+    val track = tracks[project.id]
     LaunchedEffect(project.id) { vm.loadCaptions(project.id) }
 
     val duration = project.durationMs
@@ -159,6 +166,7 @@ private fun ClipEditorContent(
     var playing by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var burn by remember { mutableStateOf(true) }
+    var follow by remember(track) { mutableStateOf(track != null) }
 
     val player = remember(project.uri) {
         ExoPlayer.Builder(context).build().apply {
@@ -212,6 +220,12 @@ private fun ClipEditorContent(
     val targetAr = if (ratio == OutputRatio.ORIGINAL) srcAr else ratio.w.toFloat() / ratio.h
     val cropsWidth = srcAr > targetAr + 0.001f
     val cropsHeight = srcAr < targetAr - 0.001f
+    val path = remember(track, ratio, startMs, endMs, follow) {
+        if (follow && track != null && ratio != OutputRatio.ORIGINAL) {
+            SmartCrop.build(track, project.width, project.height, ratio, startMs, endMs)
+        } else null
+    }
+    val shownPlan = path?.planAt(position) ?: plan
 
     fun begin() {
         player.pause()
@@ -223,7 +237,7 @@ private fun ClipEditorContent(
         } else null
         vm.exporter.start(
             project,
-            ClipParams(startMs, endMs, ratio, focusX, focusY, speed, mute, captions)
+            ClipParams(startMs, endMs, ratio, focusX, focusY, speed, mute, captions, path)
         )
     }
 
@@ -254,7 +268,7 @@ private fun ClipEditorContent(
                         update = { it.player = player },
                         modifier = Modifier.fillMaxSize()
                     )
-                    val p = plan
+                    val p = shownPlan
                     if (p != null) {
                         Canvas(Modifier.fillMaxSize()) {
                             val l = size.width * p.left
@@ -343,13 +357,13 @@ private fun ClipEditorContent(
                         EditorChip(r.label, ratio == r) { ratio = r }
                     }
                 }
-                if (cropsWidth) {
+                if (cropsWidth && path == null) {
                     Spacer(Modifier.height(8.dp))
                     Text("Crop position (left ↔ right)", color = TextSecondary,
                         style = MaterialTheme.typography.labelMedium)
                     Slider(value = focusX, onValueChange = { focusX = it }, colors = sliderColors())
                 }
-                if (cropsHeight) {
+                if (cropsHeight && path == null) {
                     Spacer(Modifier.height(8.dp))
                     Text("Crop position (top ↔ bottom)", color = TextSecondary,
                         style = MaterialTheme.typography.labelMedium)
@@ -357,7 +371,7 @@ private fun ClipEditorContent(
                 }
                 Text(
                     "Output: " + (plan?.let { "${it.outW}×${it.outH}" } ?: "${project.width}×${project.height}") +
-                        "  ·  automatic face-centering arrives in Phase 4",
+                        (if (path != null) "  ·  auto-following the subject" else ""),
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium
                 )
             }
@@ -389,6 +403,60 @@ private fun ClipEditorContent(
                     "Final length: " + formatDuration(((endMs - startMs) / speed).toLong()),
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium
                 )
+            }
+        }
+
+        item {
+            AppCard(Modifier.fillMaxWidth()) {
+                Text("Smart framing", style = MaterialTheme.typography.titleMedium)
+                val working = (faceState as? FaceState.Working)?.takeIf { it.projectId == project.id }
+                val failed = (faceState as? FaceState.Failed)?.takeIf { it.projectId == project.id }
+                if (ratio == OutputRatio.ORIGINAL) {
+                    Text(
+                        "Choose 9:16, 16:9 or 1:1 above to use smart framing.",
+                        color = TextSecondary, style = MaterialTheme.typography.bodyMedium
+                    )
+                } else if (working != null) {
+                    Text("Analyzing frames…", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { working.progress }, color = Neon, trackColor = NeonDim,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextButton(onClick = { vm.faces.cancel() }) { Text("Cancel", color = Danger) }
+                } else {
+                    if (track == null) {
+                        Text(
+                            "Detect the facecam or speaker and keep them framed automatically.",
+                            color = TextSecondary, style = MaterialTheme.typography.bodyMedium
+                        )
+                    } else {
+                        Text(describeTrack(track), color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Analyzed ${formatDuration(track.startMs)}–${formatDuration(track.endMs)}",
+                            color = TextSecondary, style = MaterialTheme.typography.labelMedium
+                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Auto-follow subject", style = MaterialTheme.typography.bodyMedium)
+                            Switch(
+                                checked = follow, onCheckedChange = { follow = it },
+                                colors = SwitchDefaults.colors(checkedTrackColor = Neon, checkedThumbColor = Ink)
+                            )
+                        }
+                    }
+                    failed?.let {
+                        Text(it.message, color = Danger, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = {
+                        player.pause()
+                        vm.analyzeFaces(project, startMs, endMs)
+                    }) { Text(if (track == null) "Analyze faces" else "Analyze again", color = Neon) }
+                }
             }
         }
 
@@ -512,4 +580,27 @@ private fun shareClip(context: Context, uri: Uri) {
         context.startActivity(Intent.createChooser(send, "Share clip"))
     } catch (e: ActivityNotFoundException) {
     }
+}
+
+private fun describeTrack(t: FaceTrack): String {
+    val share = t.hits.size * 100 / t.sampleCount.coerceAtLeast(1)
+    return if (t.kind == FaceKind.OVERLAY) {
+        "Facecam overlay found (${positionLabel(t.centerX, t.centerY)}) · seen in $share% of frames"
+    } else {
+        "Speaker face tracked · seen in $share% of frames"
+    }
+}
+
+private fun positionLabel(cx: Float, cy: Float): String {
+    val v = when {
+        cy < 0.33f -> "top"
+        cy > 0.66f -> "bottom"
+        else -> "middle"
+    }
+    val h = when {
+        cx < 0.33f -> "left"
+        cx > 0.66f -> "right"
+        else -> "center"
+    }
+    return if (v == "middle" && h == "center") "center" else "$v-$h"
 }

@@ -22,6 +22,8 @@ import com.haris.clipai.data.ProjectStore
 import com.haris.clipai.data.SubtitleLanguage
 import com.haris.clipai.data.VideoImporter
 import com.haris.clipai.data.VideoProject
+import com.haris.clipai.vision.FaceAnalyzer
+import com.haris.clipai.vision.FaceTrack
 import com.haris.clipai.export.ExportManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -199,7 +201,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    // ---------- Faces ----------
+
+    val faces = FaceAnalyzer(app, viewModelScope)
+    private val _faceTracks = MutableStateFlow<Map<String, FaceTrack>>(emptyMap())
+    val faceTracks: StateFlow<Map<String, FaceTrack>> = _faceTracks.asStateFlow()
+
+    fun analyzeFaces(project: VideoProject, startMs: Long, endMs: Long) {
+        faces.start(project, startMs, endMs) { t -> _faceTracks.update { it + (t.projectId to t) } }
+    }
+
     override fun onCleared() {
+        faces.cancel()
         subtitles.cancel()
         exporter.cancel()
         super.onCleared()
