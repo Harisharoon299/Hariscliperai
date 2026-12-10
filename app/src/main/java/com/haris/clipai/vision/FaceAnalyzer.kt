@@ -75,6 +75,16 @@ class FaceAnalyzer(private val app: Application, private val scope: CoroutineSco
         }
     }
 
+    /** Suspending variant for the auto pipeline. Returns null when no face is found. */
+    suspend fun analyzeSuspend(
+        project: VideoProject,
+        startMs: Long,
+        endMs: Long,
+        onProgress: (Float) -> Unit
+    ): FaceTrack? = withContext(Dispatchers.Default) {
+        analyze(project, startMs, endMs, { isActive }, onProgress)
+    }
+
     fun cancel() {
         job?.cancel()
         _state.value = FaceState.Idle

@@ -10,6 +10,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.haris.clipai.ai.ModelManager
+import com.haris.clipai.auto.AutoClipEngine
+import com.haris.clipai.auto.AutoOptions
 import com.haris.clipai.ai.SubtitleEngine
 import com.haris.clipai.ai.WhisperModel
 import com.haris.clipai.captions.CaptionDoc
@@ -211,7 +213,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         faces.start(project, startMs, endMs) { t -> _faceTracks.update { it + (t.projectId to t) } }
     }
 
+    // ---------- One-tap auto clips ----------
+
+    val auto = AutoClipEngine(app, viewModelScope, faces, subtitles, exporter) { _captionStyle.value }
+
+    fun startAuto(project: VideoProject, options: AutoOptions) {
+        auto.start(project, options)
+    }
+
     override fun onCleared() {
+        auto.cancel()
         faces.cancel()
         subtitles.cancel()
         exporter.cancel()

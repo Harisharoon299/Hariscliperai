@@ -27,10 +27,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.haris.clipai.ui.screens.AutoClipScreen
 import com.haris.clipai.ui.screens.ClipEditorScreen
 import com.haris.clipai.ui.screens.HistoryScreen
 import com.haris.clipai.ui.screens.HomeScreen
 import com.haris.clipai.ui.screens.ImportScreen
+import com.haris.clipai.ui.screens.MergeScreen
 import com.haris.clipai.ui.screens.OnboardingScreen
 import com.haris.clipai.ui.screens.ProjectScreen
 import com.haris.clipai.ui.screens.SettingsScreen
@@ -50,9 +52,12 @@ object Routes {
     const val SETTINGS = "settings"
     const val PROJECT = "project/{id}"
     const val CLIP = "clip/{id}"
+    const val AUTO = "auto/{id}"
+    const val MERGE = "merge"
     const val SUBTITLES = "subtitles/{id}/{start}/{end}/{ratio}"
     fun project(id: String) = "project/$id"
     fun clip(id: String) = "clip/$id"
+    fun auto(id: String) = "auto/$id"
     fun subtitles(id: String, start: Long, end: Long, ratio: String) = "subtitles/$id/$start/$end/$ratio"
 }
 
@@ -144,7 +149,11 @@ fun AppNav(vm: AppViewModel) {
                 )
             }
             composable(Routes.IMPORT) {
-                ImportScreen(vm = vm, onOpenProject = { nav.navigate(Routes.project(it)) })
+                ImportScreen(
+                    vm = vm,
+                    onOpenProject = { nav.navigate(Routes.project(it)) },
+                    onMerge = { nav.navigate(Routes.MERGE) }
+                )
             }
             composable(Routes.HISTORY) {
                 HistoryScreen(
@@ -162,7 +171,19 @@ fun AppNav(vm: AppViewModel) {
                     vm = vm,
                     id = backStack.arguments?.getString("id").orEmpty(),
                     onBack = { nav.popBackStack() },
-                    onEdit = { nav.navigate(Routes.clip(it)) }
+                    onEdit = { nav.navigate(Routes.clip(it)) },
+                    onAuto = { nav.navigate(Routes.auto(it)) }
+                )
+            }
+            composable(Routes.MERGE) { MergeScreen(vm = vm, onBack = { nav.popBackStack() }) }
+            composable(
+                Routes.AUTO,
+                arguments = listOf(navArgument("id") { type = NavType.StringType })
+            ) { backStack ->
+                AutoClipScreen(
+                    vm = vm,
+                    id = backStack.arguments?.getString("id").orEmpty(),
+                    onBack = { nav.popBackStack() }
                 )
             }
             composable(

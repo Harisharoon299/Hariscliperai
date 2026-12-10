@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,7 +33,7 @@ import com.haris.clipai.ui.theme.NeonDim
 import com.haris.clipai.ui.theme.TextSecondary
 
 @Composable
-fun ImportScreen(vm: AppViewModel, onOpenProject: (String) -> Unit) {
+fun ImportScreen(vm: AppViewModel, onOpenProject: (String) -> Unit, onMerge: () -> Unit) {
     val state by vm.importState.collectAsStateWithLifecycle()
     val projects by vm.projects.collectAsStateWithLifecycle()
 
@@ -58,6 +59,13 @@ fun ImportScreen(vm: AppViewModel, onOpenProject: (String) -> Unit) {
                 "Choose videos", Modifier.fillMaxWidth(),
                 icon = Icons.Filled.VideoLibrary, enabled = !state.running
             ) { picker.launch(arrayOf("video/*")) }
+        }
+        item {
+            OutlinedButton(
+                onClick = onMerge,
+                enabled = projects.size >= 2,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Merge videos into one MP4", color = if (projects.size >= 2) Neon else TextSecondary) }
         }
         if (state.running) {
             item {

@@ -13,6 +13,34 @@ object Thumbnails {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
+    /** A frame near [timeMs], for the timeline strip. */
+    fun frameAt(context: Context, uri: String, timeMs: Long, maxDim: Int = 160): Bitmap? {
+        val key = "$uri@$timeMs"
+        cache.get(key)?.let { return it }
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, Uri.parse(uri))
+            val frame = retriever.getFrameAtTime(
+                timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            ) ?: return null
+            val scale = maxDim.toFloat() / max(frame.width, frame.height)
+            val result = if (scale < 1f) {
+                val scaled = Bitmap.createScaledBitmap(
+                    frame, (frame.width * scale).toInt().coerceAtLeast(1),
+                    (frame.height * scale).toInt().coerceAtLeast(1), true
+                )
+                if (scaled !== frame) frame.recycle()
+                scaled
+            } else frame
+            cache.put(key, result)
+            result
+        } catch (e: Exception) {
+            null
+        } finally {
+            retriever.release()
+        }
+    }
+
     fun get(context: Context, uri: String, maxDim: Int = 480): Bitmap? {
         cache.get(uri)?.let { return it }
         val retriever = MediaMetadataRetriever()

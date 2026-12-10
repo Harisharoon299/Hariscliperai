@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +36,90 @@ class SubtitleEngine(
     val state: StateFlow<SubState> = _state.asStateFlow()
     private var job: Job? = null
 
+    /** Suspending core, also used by the one-click auto pipeline. Throws on failure. */
+    suspend fun transcribe(
+        project: VideoProject,
+        startMs: Long,
+        endMs: Long,
+        language: SubtitleLanguage,
+        model: WhisperModel,
+        report: (stage: String, progress: Float?) -> Unit
+    ): CaptionDoc = coroutineScope {
+        if (!models.isReady(model)) {
+            report("Downloading ${model.label} model", 0f)
+            models.download(model) { frac, mb -> report("Downloading ${model.label} model · $mb MB", frac) }
+        }
+
+        report("Reading audio", 0f)
+        val samples = withContext(Dispatchers.Default) {
+            AudioExtractor.extract(app, project.uri, startMs, endMs, { isActive }) { p ->
+                report("Reading audio", p)
+            }
+        }
+        if (samples.size < 8000) throw IllegalStateException("No usable audio in this range")
+
+        report("Loading speech model", null)
+        val ctx = withContext(Dispatchers.Default) { WhisperLib.initContext(models.file(model).absolutePath) }
+        if (ctx == 0L) {
+            throw IllegalStateException(
+                "Could not load the model (file damaged or not enough memory). " +
+                    "Delete models in Settings and try the Tiny model."
+            )
+        }
+
+        val words = ArrayList<CaptionWord>()
+        try {
+            val poll = launch {
+                while (true) {
+                    report("Transcribing", WhisperLib.progress() / 100f)
+                    delay(500)
+                }
+            }
+            try {
+                val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+                val code = withContext(Dispatchers.Default) {
+                    WhisperLib.transcribe(ctx, threads, langCode(language), samples)
+                }
+                if (code != 0) throw IllegalStateException("Transcription stopped (code $code)")
+            } finally {
+                poll.cancel()
+            }
+
+            val n = WhisperLib.segmentCount(ctx)
+            for (i in 0 until n) {
+                val raw = String(WhisperLib.segmentText(ctx, i), Charsets.UTF_8)
+                    .replace("\uFFFD", "").trim()
+                if (raw.isEmpty()) continue
+                if (raw.startsWith("[_") || (raw.startsWith("[") && raw.endsWith("]")) ||
+                    (raw.startsWith("(") && raw.endsWith(")"))
+                ) continue
+                val s = WhisperLib.segmentStart(ctx, i) * 10 + startMs
+                var e = WhisperLib.segmentEnd(ctx, i) * 10 + startMs
+                if (e < s + 80) e = s + 80
+                if (raw.all { !it.isLetterOrDigit() } && words.isNotEmpty()) {
+                    val last = words.removeAt(words.size - 1)
+                    words.add(last.copy(text = last.text + raw, endMs = maxOf(last.endMs, e)))
+                } else {
+                    words.add(CaptionWord(raw, s, e))
+                }
+            }
+        } finally {
+            WhisperLib.freeContext(ctx)
+        }
+
+        if (words.isEmpty()) throw IllegalStateException("No speech was detected in this range")
+
+        CaptionDoc(
+            projectId = project.id,
+            language = langCode(language),
+            model = model.label,
+            rangeStartMs = startMs,
+            rangeEndMs = endMs,
+            offsetMs = 0L,
+            words = words
+        )
+    }
+
     fun start(
         project: VideoProject,
         startMs: Long,
@@ -47,78 +132,9 @@ class SubtitleEngine(
         val pid = project.id
         job = scope.launch {
             try {
-                if (!models.isReady(model)) {
-                    _state.value = SubState.Working(pid, "Downloading ${model.label} model", 0f)
-                    models.download(model) { frac, mb ->
-                        _state.value = SubState.Working(pid, "Downloading ${model.label} model · $mb MB", frac)
-                    }
+                val doc = transcribe(project, startMs, endMs, language, model) { stage, p ->
+                    _state.value = SubState.Working(pid, stage, p)
                 }
-
-                _state.value = SubState.Working(pid, "Reading audio", 0f)
-                val samples = withContext(Dispatchers.Default) {
-                    AudioExtractor.extract(app, project.uri, startMs, endMs, { isActive }) { p ->
-                        _state.value = SubState.Working(pid, "Reading audio", p)
-                    }
-                }
-                if (samples.size < 8000) throw IllegalStateException("No usable audio in this range")
-
-                _state.value = SubState.Working(pid, "Loading speech model", null)
-                val ctx = withContext(Dispatchers.Default) { WhisperLib.initContext(models.file(model).absolutePath) }
-                if (ctx == 0L) {
-                    throw IllegalStateException(
-                        "Could not load the model (file damaged or not enough memory). " +
-                            "Delete models in Settings and try the Tiny model."
-                    )
-                }
-
-                val words = ArrayList<CaptionWord>()
-                try {
-                    val poll = launch {
-                        while (true) {
-                            _state.value = SubState.Working(pid, "Transcribing", WhisperLib.progress() / 100f)
-                            delay(500)
-                        }
-                    }
-                    val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-                    val code = withContext(Dispatchers.Default) {
-                        WhisperLib.transcribe(ctx, threads, langCode(language), samples)
-                    }
-                    poll.cancel()
-                    if (code != 0) throw IllegalStateException("Transcription stopped (code $code)")
-
-                    val n = WhisperLib.segmentCount(ctx)
-                    for (i in 0 until n) {
-                        val raw = String(WhisperLib.segmentText(ctx, i), Charsets.UTF_8)
-                            .replace("\uFFFD", "").trim()
-                        if (raw.isEmpty()) continue
-                        if (raw.startsWith("[_") || (raw.startsWith("[") && raw.endsWith("]")) ||
-                            (raw.startsWith("(") && raw.endsWith(")"))
-                        ) continue
-                        val s = WhisperLib.segmentStart(ctx, i) * 10 + startMs
-                        var e = WhisperLib.segmentEnd(ctx, i) * 10 + startMs
-                        if (e < s + 80) e = s + 80
-                        if (raw.all { !it.isLetterOrDigit() } && words.isNotEmpty()) {
-                            val last = words.removeAt(words.size - 1)
-                            words.add(last.copy(text = last.text + raw, endMs = maxOf(last.endMs, e)))
-                        } else {
-                            words.add(CaptionWord(raw, s, e))
-                        }
-                    }
-                } finally {
-                    WhisperLib.freeContext(ctx)
-                }
-
-                if (words.isEmpty()) throw IllegalStateException("No speech was detected in this range")
-
-                val doc = CaptionDoc(
-                    projectId = pid,
-                    language = langCode(language),
-                    model = model.label,
-                    rangeStartMs = startMs,
-                    rangeEndMs = endMs,
-                    offsetMs = 0L,
-                    words = words
-                )
                 _state.value = SubState.Idle
                 onDone(doc)
             } catch (e: CancellationException) {

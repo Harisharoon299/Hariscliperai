@@ -12,20 +12,24 @@ import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.effect.Crop
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
-import androidx.media3.effect.TextureOverlay
-import com.google.common.collect.ImmutableList
-import com.haris.clipai.captions.CaptionOverlay
-import com.haris.clipai.captions.CaptionRenderer
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.SpeedChangeEffect
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import com.google.common.collect.ImmutableList
+import com.haris.clipai.captions.CaptionOverlay
+import com.haris.clipai.captions.CaptionRenderer
 import com.haris.clipai.data.VideoProject
+import com.haris.clipai.overlay.ItemOverlay
+import com.haris.clipai.overlay.OverlayItem
+import com.haris.clipai.overlay.OverlayRenderer
 import com.haris.clipai.vision.FramingPath
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -43,7 +47,8 @@ data class ClipParams(
     val speed: Float,
     val mute: Boolean,
     val captions: CaptionExport? = null,
-    val framing: FramingPath? = null
+    val framing: FramingPath? = null,
+    val overlays: List<OverlayItem> = emptyList()
 )
 
 sealed interface ExportState {
@@ -87,12 +92,13 @@ class ExportManager(private val app: Application) {
             val audioProcessors = mutableListOf<AudioProcessor>()
 
             val framing = p.framing
+            val plan = CropMath.plan(project.width, project.height, p.ratio, p.focusX, p.focusY)
             if (framing != null) {
                 videoEffects += MatrixTransformation { tUs -> framing.matrixAt(p.startMs + tUs / 1000) }
                 videoEffects += Presentation.createForWidthAndHeight(
                     framing.outW, framing.outH, Presentation.LAYOUT_STRETCH_TO_FIT
                 )
-            } else CropMath.plan(project.width, project.height, p.ratio, p.focusX, p.focusY)?.let { plan ->
+            } else if (plan != null) {
                 val l = -1f + 2f * plan.left
                 val r = -1f + 2f * (plan.left + plan.w)
                 val t = 1f - 2f * plan.top
@@ -110,6 +116,14 @@ class ExportManager(private val app: Application) {
                 val overlay = CaptionOverlay(c.renderer, p.startMs, p.speed, c.positionY)
                 videoEffects += OverlayEffect(ImmutableList.of<TextureOverlay>(overlay))
             }
+            if (p.overlays.isNotEmpty()) {
+                val outW = framing?.outW ?: plan?.outW ?: project.width
+                val outH = framing?.outH ?: plan?.outH ?: project.height
+                val list: List<TextureOverlay> = p.overlays.map {
+                    ItemOverlay(it, OverlayRenderer.render(it, outW, outH), p.speed)
+                }
+                videoEffects += OverlayEffect(ImmutableList.copyOf(list))
+            }
 
             val edited = EditedMediaItem.Builder(item)
                 .setRemoveAudio(p.mute)
@@ -119,34 +133,78 @@ class ExportManager(private val app: Application) {
             val name = project.name.substringBeforeLast('.').take(40).replace(Regex("[^A-Za-z0-9_-]"), "_") +
                 "_clip_${System.currentTimeMillis() / 1000}.mp4"
 
-            val t = Transformer.Builder(app)
-                .setVideoMimeType(MimeTypes.VIDEO_H264)
-                .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                .addListener(object : Transformer.Listener {
-                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                        saveResult(outFile, name)
-                    }
-
-                    override fun onError(
-                        composition: Composition,
-                        exportResult: ExportResult,
-                        exportException: ExportException
-                    ) {
-                        outFile.delete()
-                        _state.value = ExportState.Failed(
-                            "Export failed (${exportException.errorCodeName}). " +
-                                "Try a different ratio or a shorter clip."
-                        )
-                    }
-                })
-                .build()
-            transformer = t
-            t.start(edited, outFile.absolutePath)
-            pollProgress()
+            run(outFile, name) { t -> t.start(edited, outFile.absolutePath) }
         } catch (e: Exception) {
             outFile.delete()
             _state.value = ExportState.Failed("Could not start export: ${e.message ?: e.javaClass.simpleName}")
         }
+    }
+
+    /** Joins whole videos, in the given order, into one MP4 at a fixed output size. */
+    fun startMerge(projects: List<VideoProject>, ratio: OutputRatio, mute: Boolean) {
+        if (_state.value is ExportState.Running) return
+        if (projects.size < 2) {
+            _state.value = ExportState.Failed("Pick at least two videos to merge.")
+            return
+        }
+        _state.value = ExportState.Running(0f)
+
+        val outFile = File(app.cacheDir, "merge_${System.currentTimeMillis()}.mp4")
+        tmpFile = outFile
+        try {
+            val (w, h) = when (ratio) {
+                OutputRatio.VERTICAL -> 1080 to 1920
+                OutputRatio.SQUARE -> 1080 to 1080
+                else -> 1920 to 1080
+            }
+            val items = projects.map { pr ->
+                EditedMediaItem.Builder(MediaItem.fromUri(pr.uri))
+                    .setRemoveAudio(mute)
+                    .setEffects(
+                        Effects(
+                            emptyList<AudioProcessor>(),
+                            listOf<Effect>(
+                                Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+                            )
+                        )
+                    )
+                    .build()
+            }
+            val sequence = EditedMediaItemSequence(ImmutableList.copyOf(items))
+            val composition = Composition.Builder(ImmutableList.of(sequence)).build()
+            val name = "merged_${System.currentTimeMillis() / 1000}.mp4"
+            run(outFile, name) { t -> t.start(composition, outFile.absolutePath) }
+        } catch (e: Exception) {
+            outFile.delete()
+            _state.value = ExportState.Failed("Could not start merge: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun run(outFile: File, name: String, begin: (Transformer) -> Unit) {
+        val t = Transformer.Builder(app)
+            .setVideoMimeType(MimeTypes.VIDEO_H264)
+            .setAudioMimeType(MimeTypes.AUDIO_AAC)
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    saveResult(outFile, name)
+                }
+
+                override fun onError(
+                    composition: Composition,
+                    exportResult: ExportResult,
+                    exportException: ExportException
+                ) {
+                    outFile.delete()
+                    _state.value = ExportState.Failed(
+                        "Export failed (${exportException.errorCodeName}). " +
+                            "Try a different ratio or a shorter clip."
+                    )
+                }
+            })
+            .build()
+        transformer = t
+        begin(t)
+        pollProgress()
     }
 
     private fun pollProgress() {

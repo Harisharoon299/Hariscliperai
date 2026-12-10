@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
@@ -57,7 +58,7 @@ import com.haris.clipai.util.formatDuration
 import com.haris.clipai.util.formatSize
 
 @Composable
-fun ProjectScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: (String) -> Unit) {
+fun ProjectScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: (String) -> Unit, onAuto: (String) -> Unit) {
     val projects by vm.projects.collectAsStateWithLifecycle()
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val project = projects.firstOrNull { it.id == id }
@@ -97,6 +98,12 @@ fun ProjectScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: (Str
                     project.uri,
                     Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(16.dp))
                 )
+            }
+            item {
+                NeonButton(
+                    "Auto clips (1 tap)", Modifier.fillMaxWidth(),
+                    icon = Icons.Filled.AutoAwesome
+                ) { onAuto(project.id) }
             }
             item {
                 NeonButton(

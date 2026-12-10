@@ -67,7 +67,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.runtime.mutableStateListOf
+import com.haris.clipai.overlay.OverlayItem
+import com.haris.clipai.overlay.OverlayRenderer
+import com.haris.clipai.ui.components.ThumbStrip
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -167,6 +174,7 @@ private fun ClipEditorContent(
     var notice by remember { mutableStateOf<String?>(null) }
     var burn by remember { mutableStateOf(true) }
     var follow by remember(track) { mutableStateOf(track != null) }
+    val overlays = remember { mutableStateListOf<OverlayItem>() }
 
     val player = remember(project.uri) {
         ExoPlayer.Builder(context).build().apply {
@@ -237,7 +245,7 @@ private fun ClipEditorContent(
         } else null
         vm.exporter.start(
             project,
-            ClipParams(startMs, endMs, ratio, focusX, focusY, speed, mute, captions, path)
+            ClipParams(startMs, endMs, ratio, focusX, focusY, speed, mute, captions, path, overlays.toList())
         )
     }
 
@@ -283,6 +291,35 @@ private fun ClipEditorContent(
                             drawRect(Neon, Offset(l, t), Size(w, hh), style = Stroke(width = 3f))
                         }
                     }
+                    val overlayBitmaps = remember(overlays.toList(), plan?.outW, plan?.outH) {
+                        overlays.map { o ->
+                            o to OverlayRenderer.render(o, plan?.outW ?: project.width, plan?.outH ?: project.height)
+                        }
+                    }
+                    if (overlayBitmaps.isNotEmpty()) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            val sp = shownPlan
+                            val cl = if (sp != null) size.width * sp.left else 0f
+                            val ct = if (sp != null) size.height * sp.top else 0f
+                            val cw = if (sp != null) size.width * sp.w else size.width
+                            val ch = if (sp != null) size.height * sp.h else size.height
+                            val outWf = (plan?.outW ?: project.width).toFloat()
+                            val rel = position - startMs
+                            for ((item, bmp) in overlayBitmaps) {
+                                if (rel < item.startMs || rel > item.endMs) continue
+                                val scale = cw / outWf
+                                val dw = bmp.width * scale
+                                val dh = bmp.height * scale
+                                val cx = cl + cw * (0.5f + item.x / 2f)
+                                val cy = ct + ch * (0.5f - item.y / 2f)
+                                drawImage(
+                                    bmp.asImageBitmap(),
+                                    dstOffset = IntOffset((cx - dw / 2f).toInt(), (cy - dh / 2f).toInt()),
+                                    dstSize = IntSize(dw.toInt().coerceAtLeast(1), dh.toInt().coerceAtLeast(1))
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -308,6 +345,8 @@ private fun ClipEditorContent(
                         "Length ${formatDuration(endMs - startMs)} (max 3:00)",
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium
                 )
+                ThumbStrip(project.uri, duration, startMs, endMs, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(4.dp))
                 RangeSlider(
                     value = startMs.toFloat()..endMs.toFloat(),
                     onValueChange = { r ->
@@ -459,6 +498,8 @@ private fun ClipEditorContent(
                 }
             }
         }
+
+        item { OverlayPanel(overlays, endMs - startMs) }
 
         item {
             AppCard(Modifier.fillMaxWidth()) {
