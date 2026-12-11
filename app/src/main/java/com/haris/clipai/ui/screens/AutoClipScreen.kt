@@ -4,7 +4,15 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.rememberCoroutineScope
+import com.haris.clipai.chat.ChatActivity
+import com.haris.clipai.upload.UploadDraft
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,7 +73,7 @@ import com.haris.clipai.ui.theme.TextSecondary
 import com.haris.clipai.util.formatDuration
 
 @Composable
-fun AutoClipScreen(vm: AppViewModel, id: String, onBack: () -> Unit) {
+fun AutoClipScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onPublish: () -> Unit) {
     val projects by vm.projects.collectAsStateWithLifecycle()
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val project = projects.firstOrNull { it.id == id }
@@ -76,11 +84,11 @@ fun AutoClipScreen(vm: AppViewModel, id: String, onBack: () -> Unit) {
         }
         return
     }
-    AutoContent(vm, project, onBack)
+    AutoContent(vm, project, onBack, onPublish)
 }
 
 @Composable
-private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> Unit) {
+private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> Unit, onPublish: () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -101,6 +109,31 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
     var subs by remember { mutableStateOf(true) }
     var language by remember { mutableStateOf(settings.language) }
     val model = WhisperModel.BASE
+    var chat by remember { mutableStateOf<List<Double>?>(null) }
+    var chatNote by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val chatPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                var err: String? = null
+                val list = withContext(Dispatchers.IO) {
+                    try {
+                        ChatActivity.parse(context, uri)
+                    } catch (e: Exception) {
+                        err = e.message ?: "Could not read the chat file."
+                        null
+                    }
+                }
+                if (list == null) {
+                    chat = null
+                    chatNote = err
+                } else {
+                    chat = list
+                    chatNote = "Chat loaded: ${list.size} messages. Busy chat now counts as excitement."
+                }
+            }
+        }
+    }
 
     val running = (state as? AutoState.Running)?.takeIf { it.projectId == project.id }
     val done = (state as? AutoState.Done)?.takeIf { it.projectId == project.id }
@@ -170,6 +203,27 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
         }
 
         item {
+            AppCard(Modifier.fillMaxWidth()) {
+                Text("Twitch chat (optional)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Load the chat log of your own stream (a JSON export such as TwitchDownloader's, or a text log " +
+                        "with [0:12:34] times). Moments where chat gets busy are added to the loudness score.",
+                    color = TextSecondary, style = MaterialTheme.typography.bodyMedium
+                )
+                chatNote?.let {
+                    Text(it, color = if (chat != null) Neon else Danger, style = MaterialTheme.typography.bodyMedium)
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { chatPicker.launch(arrayOf("*/*")) }) { Text("Choose chat file", color = Neon) }
+                    if (chat != null) {
+                        TextButton(onClick = { chat = null; chatNote = null }) { Text("Remove", color = Danger) }
+                    }
+                }
+            }
+        }
+
+        item {
             if (running != null) {
                 AppCard(Modifier.fillMaxWidth()) {
                     Text(running.stage, style = MaterialTheme.typography.titleMedium)
@@ -207,7 +261,7 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
                     vm.auto.dismiss()
                     vm.startAuto(
                         project,
-                        AutoOptions(count, seconds, ratio, face, subs, language, model)
+                        AutoOptions(count, seconds, ratio, face, subs, language, model, chat)
                     )
                 }
             }
@@ -236,6 +290,13 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { openVideo(context, uri) }) { Text("Open", color = Neon) }
                             OutlinedButton(onClick = { shareVideo(context, uri) }) { Text("Share", color = Neon) }
+                            OutlinedButton(onClick = {
+                                vm.uploadDraft = UploadDraft(
+                                    uri, "clip-${c.rank}.mp4", ratio == OutputRatio.VERTICAL,
+                                    (c.endMs - c.startMs) / 1000, c.transcript
+                                )
+                                onPublish()
+                            }) { Text("Upload", color = Neon) }
                         }
                     }
                 }

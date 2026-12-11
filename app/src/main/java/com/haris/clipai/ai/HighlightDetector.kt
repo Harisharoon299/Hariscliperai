@@ -18,7 +18,14 @@ object HighlightDetector {
     private const val MIN_EXCESS_DB = 3f
     private const val SILENCE_DB = -45f
 
-    fun detect(db: FloatArray, windowMs: Int, durationMs: Long, clipMs: Long, count: Int): List<Moment> {
+    fun detect(
+        db: FloatArray,
+        windowMs: Int,
+        durationMs: Long,
+        clipMs: Long,
+        count: Int,
+        chat: FloatArray? = null
+    ): List<Moment> {
         val n = db.size
         if (n < 8 || count <= 0) return emptyList()
 
@@ -45,6 +52,27 @@ object HighlightDetector {
             }
             val k = (hi - lo + 1).toFloat()
             score[i] = if (level / k < SILENCE_DB) 0f else excess / k
+        }
+
+        // Optional: bursts of chat messages (per ~10 s) raise the score of that moment.
+        if (chat != null && chat.size >= 8) {
+            val m = minOf(n, chat.size)
+            val sm = FloatArray(m)
+            for (i in 0 until m) {
+                var s = 0f
+                for (j in maxOf(0, i - 10)..minOf(m - 1, i + 10)) s += chat[j]
+                sm[i] = s
+            }
+            val tmp = FloatArray(2 * 120 + 1)
+            for (i in 0 until m) {
+                val lo = maxOf(0, i - 120)
+                val hi = minOf(m - 1, i + 120)
+                val len = hi - lo + 1
+                System.arraycopy(sm, lo, tmp, 0, len)
+                java.util.Arrays.sort(tmp, 0, len)
+                val med = tmp[len / 2]
+                score[i] += ((sm[i] - med) / (med + 3f)).coerceIn(0f, 3f) * 3f
+            }
         }
 
         val clipLen = minOf(clipMs, durationMs)

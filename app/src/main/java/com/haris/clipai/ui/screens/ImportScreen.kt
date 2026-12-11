@@ -14,6 +14,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.haris.clipai.net.LinkState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,6 +72,55 @@ fun ImportScreen(vm: AppViewModel, onOpenProject: (String) -> Unit, onMerge: () 
                 enabled = projects.size >= 2,
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Merge videos into one MP4", color = if (projects.size >= 2) Neon else TextSecondary) }
+        }
+        item {
+            var link by remember { mutableStateOf("") }
+            val linkState by vm.link.state.collectAsStateWithLifecycle()
+            LaunchedEffect(linkState) { if (linkState is LinkState.Done) link = "" }
+            AppCard(Modifier.fillMaxWidth()) {
+                Text("Import from a link", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Paste a direct https link to a video file (for example ending in .mp4), or a Dropbox / " +
+                        "Google Drive share link to your own file. YouTube, TikTok, Instagram and Twitch page links " +
+                        "cannot be downloaded: their terms do not allow it.",
+                    color = TextSecondary, style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = link, onValueChange = { link = it }, singleLine = true,
+                    placeholder = { Text("https://…") }, modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                when (val ls = linkState) {
+                    is LinkState.Working -> {
+                        Text(ls.stage, style = MaterialTheme.typography.titleMedium)
+                        val p = ls.progress
+                        if (p != null) {
+                            LinearProgressIndicator(
+                                progress = { p }, color = Neon, trackColor = NeonDim,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(color = Neon, trackColor = NeonDim, modifier = Modifier.fillMaxWidth())
+                        }
+                        TextButton(onClick = { vm.link.cancel() }) { Text("Cancel", color = Danger) }
+                    }
+                    else -> {
+                        if (ls is LinkState.Failed) {
+                            Text(ls.message, color = Danger, style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        if (ls is LinkState.Done) {
+                            Text("Imported: ${ls.name}", color = Neon, style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        NeonButton("Download & import", Modifier.fillMaxWidth(), enabled = link.isNotBlank()) {
+                            vm.link.dismiss()
+                            vm.importLink(link)
+                        }
+                    }
+                }
+            }
         }
         if (state.running) {
             item {

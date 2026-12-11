@@ -53,7 +53,7 @@ private val modules = listOf(
     Module("Facecam detection & smart crop", "OpenCV face detection, auto framing", 4, true),
     Module("AI highlight detection & auto clips", "Loud moments → 1-tap finished clips", 5, true),
     Module("Editor & export", "Timeline, text, stickers, images, merge", 6, true),
-    Module("YouTube / Twitch / trending", "Official APIs only", 7, false)
+    Module("Trending, upload & link import", "YouTube upload, Twitch trends, chat peaks", 7, true)
 )
 
 @Composable

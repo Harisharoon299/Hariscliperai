@@ -20,6 +20,11 @@ import com.haris.clipai.captions.CaptionStyle
 import com.haris.clipai.data.AppSettings
 import com.haris.clipai.data.AspectRatio
 import com.haris.clipai.data.ImportUiState
+import com.haris.clipai.data.Integrations
+import com.haris.clipai.net.LinkImporter
+import com.haris.clipai.trending.TrendingManager
+import com.haris.clipai.upload.UploadDraft
+import com.haris.clipai.upload.UploadEngine
 import com.haris.clipai.data.ProjectStore
 import com.haris.clipai.data.SubtitleLanguage
 import com.haris.clipai.data.VideoImporter
@@ -221,7 +226,60 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         auto.start(project, options)
     }
 
+    // ---------- Integrations, trending, YouTube upload, link import ----------
+
+    private val _integrations = MutableStateFlow(readIntegrations())
+    val integrations: StateFlow<Integrations> = _integrations.asStateFlow()
+
+    private fun readIntegrations() = Integrations(
+        ytApiKey = prefs.getString("ig_yt", "") ?: "",
+        region = prefs.getString("ig_region", "US") ?: "US",
+        twitchId = prefs.getString("ig_tid", "") ?: "",
+        twitchSecret = prefs.getString("ig_tsec", "") ?: "",
+        oauthId = prefs.getString("ig_oid", "") ?: "",
+        oauthSecret = prefs.getString("ig_osec", "") ?: "",
+        refreshToken = prefs.getString("ig_refresh", "") ?: ""
+    )
+
+    fun setIntegrations(i: Integrations) {
+        prefs.edit()
+            .putString("ig_yt", i.ytApiKey)
+            .putString("ig_region", i.region)
+            .putString("ig_tid", i.twitchId)
+            .putString("ig_tsec", i.twitchSecret)
+            .putString("ig_oid", i.oauthId)
+            .putString("ig_osec", i.oauthSecret)
+            .putString("ig_refresh", i.refreshToken)
+            .apply()
+        _integrations.value = i
+    }
+
+    val trending = TrendingManager(viewModelScope)
+
+    val upload = UploadEngine(
+        app, viewModelScope,
+        { _integrations.value },
+        { token -> setIntegrations(_integrations.value.copy(refreshToken = token)) }
+    )
+
+    /** The clip the Upload screen starts with (null = the user picks one there). */
+    var uploadDraft by mutableStateOf<UploadDraft?>(null)
+
+    val link = LinkImporter(app, viewModelScope) { p -> addProject(p) }
+
+    fun importLink(url: String) {
+        link.start(url)
+    }
+
+    private suspend fun addProject(p: VideoProject) {
+        val updated = listOf(p) + _projects.value
+        _projects.value = updated
+        withContext(Dispatchers.IO) { store.save(updated) }
+    }
+
     override fun onCleared() {
+        link.cancel()
+        upload.cancel()
         auto.cancel()
         faces.cancel()
         subtitles.cancel()

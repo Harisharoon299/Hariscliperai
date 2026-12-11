@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -35,9 +36,11 @@ import com.haris.clipai.ui.screens.ImportScreen
 import com.haris.clipai.ui.screens.MergeScreen
 import com.haris.clipai.ui.screens.OnboardingScreen
 import com.haris.clipai.ui.screens.ProjectScreen
+import com.haris.clipai.ui.screens.PublishScreen
 import com.haris.clipai.ui.screens.SettingsScreen
 import com.haris.clipai.ui.screens.SplashScreen
 import com.haris.clipai.ui.screens.SubtitleScreen
+import com.haris.clipai.ui.screens.TrendingScreen
 import com.haris.clipai.ui.theme.Charcoal
 import com.haris.clipai.ui.theme.Neon
 import com.haris.clipai.ui.theme.NeonDim
@@ -54,6 +57,8 @@ object Routes {
     const val CLIP = "clip/{id}"
     const val AUTO = "auto/{id}"
     const val MERGE = "merge"
+    const val TRENDING = "trending"
+    const val PUBLISH = "publish"
     const val SUBTITLES = "subtitles/{id}/{start}/{end}/{ratio}"
     fun project(id: String) = "project/$id"
     fun clip(id: String) = "clip/$id"
@@ -66,6 +71,7 @@ private data class Tab(val route: String, val label: String, val icon: ImageVect
 private val tabs = listOf(
     Tab(Routes.HOME, "Home", Icons.Filled.Home),
     Tab(Routes.IMPORT, "Import", Icons.Filled.AddCircle),
+    Tab(Routes.TRENDING, "Trending", Icons.Filled.TrendingUp),
     Tab(Routes.HISTORY, "History", Icons.Filled.History),
     Tab(Routes.SETTINGS, "Settings", Icons.Filled.Settings)
 )
@@ -172,7 +178,21 @@ fun AppNav(vm: AppViewModel) {
                     id = backStack.arguments?.getString("id").orEmpty(),
                     onBack = { nav.popBackStack() },
                     onEdit = { nav.navigate(Routes.clip(it)) },
-                    onAuto = { nav.navigate(Routes.auto(it)) }
+                    onAuto = { nav.navigate(Routes.auto(it)) },
+                    onPublish = {
+                        vm.uploadDraft = null
+                        nav.navigate(Routes.PUBLISH)
+                    }
+                )
+            }
+            composable(Routes.TRENDING) {
+                TrendingScreen(vm = vm, onSettings = { nav.navigateTab(Routes.SETTINGS) })
+            }
+            composable(Routes.PUBLISH) {
+                PublishScreen(
+                    vm = vm,
+                    onBack = { nav.popBackStack() },
+                    onSettings = { nav.navigateTab(Routes.SETTINGS) }
                 )
             }
             composable(Routes.MERGE) { MergeScreen(vm = vm, onBack = { nav.popBackStack() }) }
@@ -183,7 +203,8 @@ fun AppNav(vm: AppViewModel) {
                 AutoClipScreen(
                     vm = vm,
                     id = backStack.arguments?.getString("id").orEmpty(),
-                    onBack = { nav.popBackStack() }
+                    onBack = { nav.popBackStack() },
+                    onPublish = { nav.navigate(Routes.PUBLISH) }
                 )
             }
             composable(

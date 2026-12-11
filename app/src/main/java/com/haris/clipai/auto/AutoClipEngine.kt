@@ -3,6 +3,7 @@ package com.haris.clipai.auto
 import android.app.Application
 import android.net.Uri
 import com.haris.clipai.ai.AudioEnergy
+import com.haris.clipai.chat.ChatActivity
 import com.haris.clipai.ai.HighlightDetector
 import com.haris.clipai.ai.NoAudioException
 import com.haris.clipai.ai.SubtitleEngine
@@ -40,7 +41,8 @@ data class AutoOptions(
     val faceFraming: Boolean,
     val subtitles: Boolean,
     val language: SubtitleLanguage,
-    val model: WhisperModel
+    val model: WhisperModel,
+    val chatSeconds: List<Double>? = null
 )
 
 data class AutoClip(
@@ -49,7 +51,8 @@ data class AutoClip(
     val endMs: Long,
     val excessDb: Float,
     val status: String,
-    val uri: Uri? = null
+    val uri: Uri? = null,
+    val transcript: String = ""
 )
 
 sealed interface AutoState {
@@ -98,8 +101,9 @@ class AutoClipEngine(
                         report("Listening for exciting moments", p, 0, 0)
                     }
                 }
+                val chatCounts = o.chatSeconds?.let { ChatActivity.windows(it, AudioEnergy.WINDOW_MS, db.size) }
                 val moments = HighlightDetector.detect(
-                    db, AudioEnergy.WINDOW_MS, project.durationMs, o.clipSeconds * 1000L, o.clipCount
+                    db, AudioEnergy.WINDOW_MS, project.durationMs, o.clipSeconds * 1000L, o.clipCount, chatCounts
                 )
                 if (moments.isEmpty()) {
                     _state.value = AutoState.Failed(
@@ -114,8 +118,10 @@ class AutoClipEngine(
                 val total = clips.size
 
                 for ((i, m) in moments.withIndex()) {
-                    fun setStatus(text: String, uri: Uri? = null) {
-                        clips = clips.toMutableList().also { it[i] = it[i].copy(status = text, uri = uri) }
+                    fun setStatus(text: String, uri: Uri? = null, transcript: String = "") {
+                        clips = clips.toMutableList().also {
+                            it[i] = it[i].copy(status = text, uri = uri, transcript = transcript)
+                        }
                     }
                     val label = "Clip ${i + 1} of $total"
                     val notes = mutableListOf<String>()
@@ -181,7 +187,9 @@ class AutoClipEngine(
                     }
                     val suffix = if (notes.isEmpty()) "" else " · " + notes.joinToString(", ")
                     when (result) {
-                        is ExportState.Done -> setStatus("Saved$suffix", result.uri)
+                        is ExportState.Done -> setStatus(
+                            "Saved$suffix", result.uri, doc?.words?.joinToString(" ") { it.text } ?: ""
+                        )
                         is ExportState.Failed -> setStatus("Failed: ${result.message}")
                         else -> {}
                     }

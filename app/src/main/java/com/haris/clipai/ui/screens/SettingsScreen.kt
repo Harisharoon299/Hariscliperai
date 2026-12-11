@@ -16,6 +16,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import com.haris.clipai.ui.components.NeonButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -109,6 +111,50 @@ fun SettingsScreen(vm: AppViewModel) {
         }
 
         item {
+            val cfg by vm.integrations.collectAsStateWithLifecycle()
+            var yt by remember(cfg) { mutableStateOf(cfg.ytApiKey) }
+            var region by remember(cfg) { mutableStateOf(cfg.region) }
+            var tid by remember(cfg) { mutableStateOf(cfg.twitchId) }
+            var tsec by remember(cfg) { mutableStateOf(cfg.twitchSecret) }
+            var oid by remember(cfg) { mutableStateOf(cfg.oauthId) }
+            var osec by remember(cfg) { mutableStateOf(cfg.oauthSecret) }
+            AppCard(Modifier.fillMaxWidth()) {
+                Text("Integrations (optional, free)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Paste your own free keys. They stay on this phone and are only sent to YouTube, Google and Twitch.",
+                    color = TextSecondary, style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(8.dp))
+                KeyField("YouTube Data API key (trending)", yt) { yt = it }
+                KeyField("Trending region code (US, PK, IN…)", region) { region = it }
+                KeyField("Twitch Client ID (trending)", tid) { tid = it }
+                KeyField("Twitch Client Secret", tsec) { tsec = it }
+                KeyField("Google OAuth Client ID (upload)", oid) { oid = it }
+                KeyField("Google OAuth Client Secret", osec) { osec = it }
+                Spacer(Modifier.height(8.dp))
+                NeonButton("Save keys", Modifier.fillMaxWidth()) {
+                    vm.setIntegrations(
+                        cfg.copy(
+                            ytApiKey = yt.trim(),
+                            region = region.trim().uppercase().ifBlank { "US" },
+                            twitchId = tid.trim(),
+                            twitchSecret = tsec.trim(),
+                            oauthId = oid.trim(),
+                            oauthSecret = osec.trim()
+                        )
+                    )
+                }
+                if (cfg.connected) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("YouTube account: signed in ✓", color = Neon, style = MaterialTheme.typography.bodyMedium)
+                    OutlinedButton(onClick = { vm.setIntegrations(cfg.copy(refreshToken = "")) }) {
+                        Text("Sign out of YouTube", color = Danger)
+                    }
+                }
+            }
+        }
+
+        item {
             var modelsRefresh by remember { mutableIntStateOf(0) }
             val modelsSize by produceState(0L, projects, modelsRefresh) {
                 value = withContext(Dispatchers.IO) { vm.models.totalBytes() }
@@ -152,6 +198,14 @@ fun SettingsScreen(vm: AppViewModel) {
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
         )
     }
+}
+
+@Composable
+private fun KeyField(label: String, value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value, onValueChange = onChange, singleLine = true,
+        label = { Text(label) }, modifier = Modifier.fillMaxWidth()
+    )
 }
 
 @Composable

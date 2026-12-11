@@ -58,7 +58,7 @@ import com.haris.clipai.util.formatDuration
 import com.haris.clipai.util.formatSize
 
 @Composable
-fun ProjectScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: (String) -> Unit, onAuto: (String) -> Unit) {
+fun ProjectScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: (String) -> Unit, onAuto: (String) -> Unit, onPublish: () -> Unit) {
     val projects by vm.projects.collectAsStateWithLifecycle()
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val project = projects.firstOrNull { it.id == id }
@@ -110,6 +110,11 @@ fun ProjectScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: (Str
                     "Trim, crop & export", Modifier.fillMaxWidth(),
                     icon = Icons.Filled.ContentCut
                 ) { onEdit(project.id) }
+            }
+            item {
+                OutlinedButton(onClick = onPublish, modifier = Modifier.fillMaxWidth()) {
+                    Text("Upload & post an exported clip", color = Neon)
+                }
             }
             item { DetailsCard(project) }
         }
