@@ -63,6 +63,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Set when a video is shared into the app, so the UI can jump to the import tab. */
     var openImportScreen by mutableStateOf(false)
 
+    /** Set to a project id to make the Auto shorts screen start by itself with smart defaults. */
+    var autoStartId by mutableStateOf<String?>(null)
+
     init {
         viewModelScope.launch {
             _projects.value = withContext(Dispatchers.IO) {

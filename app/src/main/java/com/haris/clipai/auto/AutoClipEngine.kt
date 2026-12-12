@@ -42,7 +42,9 @@ data class AutoOptions(
     val subtitles: Boolean,
     val language: SubtitleLanguage,
     val model: WhisperModel,
-    val chatSeconds: List<Double>? = null
+    val chatSeconds: List<Double>? = null,
+    /** Smart mode: pick every strong moment with its own length; clipCount is the maximum. */
+    val smart: Boolean = false
 )
 
 data class AutoClip(
@@ -102,14 +104,25 @@ class AutoClipEngine(
                     }
                 }
                 val chatCounts = o.chatSeconds?.let { ChatActivity.windows(it, AudioEnergy.WINDOW_MS, db.size) }
-                val moments = HighlightDetector.detect(
-                    db, AudioEnergy.WINDOW_MS, project.durationMs, o.clipSeconds * 1000L, o.clipCount, chatCounts
-                )
+                val moments = if (o.smart) {
+                    HighlightDetector.detectAuto(
+                        db, AudioEnergy.WINDOW_MS, project.durationMs, 15_000L, 60_000L, o.clipCount, chatCounts
+                    )
+                } else {
+                    HighlightDetector.detect(
+                        db, AudioEnergy.WINDOW_MS, project.durationMs, o.clipSeconds * 1000L, o.clipCount, chatCounts
+                    )
+                }
                 if (moments.isEmpty()) {
                     _state.value = AutoState.Failed(
                         pid,
-                        "No clearly exciting moment was found in the audio. " +
-                            "Try a different video or a shorter clip length.",
+                        if (o.smart) {
+                            "No strong viral-style moment was found in this video: there are no clear spikes " +
+                                "in sound or chat. Nothing was exported."
+                        } else {
+                            "No clearly exciting moment was found in the audio. " +
+                                "Try a different video or a shorter clip length."
+                        },
                         emptyList()
                     )
                     return@launch

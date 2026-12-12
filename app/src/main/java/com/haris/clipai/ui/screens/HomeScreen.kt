@@ -51,7 +51,7 @@ private val modules = listOf(
     Module("Trim, crop & export", "Cut, 9:16 / 16:9 / 1:1 reframe, speed, MP4", 2, true),
     Module("AI subtitles", "Whisper on-device — Urdu, Hindi, English", 3, true),
     Module("Facecam detection & smart crop", "OpenCV face detection, auto framing", 4, true),
-    Module("AI highlight detection & auto clips", "Loud moments → 1-tap finished clips", 5, true),
+    Module("AI highlight detection & auto shorts", "Finds every strong moment, edits it, adds subtitles", 5, true),
     Module("Editor & export", "Timeline, text, stickers, images, merge", 6, true),
     Module("Trending, upload & link import", "YouTube upload, Twitch trends, chat peaks", 7, true)
 )

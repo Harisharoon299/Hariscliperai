@@ -102,7 +102,7 @@ fun ProjectScreen(vm: AppViewModel, id: String, onBack: () -> Unit, onEdit: (Str
             }
             item {
                 NeonButton(
-                    "Auto clips (1 tap)", Modifier.fillMaxWidth(),
+                    "Auto shorts (1 tap)", Modifier.fillMaxWidth(),
                     icon = Icons.Filled.AutoAwesome
                 ) { onAuto(project.id) }
             }

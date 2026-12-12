@@ -94,6 +94,8 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
     val settings by vm.settings.collectAsStateWithLifecycle()
     val state by vm.auto.state.collectAsStateWithLifecycle()
 
+    var smart by remember { mutableStateOf(true) }
+    var maxClips by remember { mutableIntStateOf(5) }
     var count by remember { mutableIntStateOf(3) }
     var seconds by remember { mutableIntStateOf(settings.maxClipSeconds) }
     var ratio by remember {
@@ -140,6 +142,13 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
     val failed = (state as? AutoState.Failed)?.takeIf { it.projectId == project.id }
     val shownClips: List<AutoClip> = running?.clips ?: done?.clips ?: failed?.clips ?: emptyList()
 
+    LaunchedEffect(project.id) {
+        if (vm.autoStartId == project.id) {
+            vm.autoStartId = null
+            vm.startAuto(project, AutoOptions(5, 60, ratio, true, true, language, model, null, true))
+        }
+    }
+
     val busy = running != null
     DisposableEffect(busy) {
         view.keepScreenOn = busy
@@ -156,7 +165,7 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                Text("Auto clips", style = MaterialTheme.typography.titleLarge)
+                Text("Auto shorts", style = MaterialTheme.typography.titleLarge)
             }
         }
 
@@ -170,14 +179,30 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
 
         item {
             AppCard(Modifier.fillMaxWidth()) {
-                Text("How many clips", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
-                Chips { listOf(1, 2, 3, 4, 5).forEach { n -> AutoChip("$n", count == n) { count = n } } }
-                Spacer(Modifier.height(6.dp))
-                Text("Clip length", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+                Text("Mode", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
                 Chips {
-                    listOf(30, 60, 90, 120, 180).forEach { s ->
-                        AutoChip(if (s < 60) "${s}s" else "${s / 60}m${if (s % 60 != 0) " ${s % 60}s" else ""}", seconds == s) {
-                            seconds = s
+                    AutoChip("Smart (all good moments)", smart) { smart = true }
+                    AutoChip("Manual", !smart) { smart = false }
+                }
+                Spacer(Modifier.height(6.dp))
+                if (smart) {
+                    Text("Up to how many shorts", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+                    Chips { listOf(3, 5, 10).forEach { n -> AutoChip("$n", maxClips == n) { maxClips = n } } }
+                    Text(
+                        "The app keeps every strong moment (15 to 60 seconds each) and skips weak parts. " +
+                            "If the video has none, it says so and exports nothing.",
+                        color = TextSecondary, style = MaterialTheme.typography.labelMedium
+                    )
+                } else {
+                    Text("How many clips", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+                    Chips { listOf(1, 2, 3, 4, 5).forEach { n -> AutoChip("$n", count == n) { count = n } } }
+                    Spacer(Modifier.height(6.dp))
+                    Text("Clip length", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+                    Chips {
+                        listOf(30, 60, 90, 120, 180).forEach { s ->
+                            AutoChip(if (s < 60) "${s}s" else "${s / 60}m${if (s % 60 != 0) " ${s % 60}s" else ""}", seconds == s) {
+                                seconds = s
+                            }
                         }
                     }
                 }
@@ -261,7 +286,7 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
                     vm.auto.dismiss()
                     vm.startAuto(
                         project,
-                        AutoOptions(count, seconds, ratio, face, subs, language, model, chat)
+                        AutoOptions(if (smart) maxClips else count, seconds, ratio, face, subs, language, model, chat, smart)
                     )
                 }
             }
@@ -276,7 +301,8 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        "Loudness spike +%.0f dB above its surroundings".format(c.excessDb),
+                        (if (c.excessDb >= 12f) "Very strong" else if (c.excessDb >= 8f) "Strong" else "Good") +
+                            " moment (score +%.0f)".format(c.excessDb),
                         color = TextSecondary, style = MaterialTheme.typography.labelMedium
                     )
                     Text(
@@ -304,7 +330,7 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
             if (done != null) {
                 item {
                     Text(
-                        "Saved in your gallery under Movies/HarisClipAI.",
+                        "Saved in your gallery under Movies/HarisClipAI. Weaker parts of the video were skipped.",
                         color = TextSecondary, style = MaterialTheme.typography.bodyMedium
                     )
                 }

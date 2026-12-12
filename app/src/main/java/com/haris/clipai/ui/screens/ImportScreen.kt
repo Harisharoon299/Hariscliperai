@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -39,7 +40,7 @@ import com.haris.clipai.ui.theme.NeonDim
 import com.haris.clipai.ui.theme.TextSecondary
 
 @Composable
-fun ImportScreen(vm: AppViewModel, onOpenProject: (String) -> Unit, onMerge: () -> Unit) {
+fun ImportScreen(vm: AppViewModel, onOpenProject: (String) -> Unit, onMerge: () -> Unit, onAuto: (String) -> Unit) {
     val state by vm.importState.collectAsStateWithLifecycle()
     val projects by vm.projects.collectAsStateWithLifecycle()
 
@@ -168,6 +169,16 @@ fun ImportScreen(vm: AppViewModel, onOpenProject: (String) -> Unit, onMerge: () 
             }
         }
         if (projects.isNotEmpty()) {
+            item {
+                NeonButton(
+                    "Auto-create shorts from the newest video", Modifier.fillMaxWidth(),
+                    icon = Icons.Filled.AutoAwesome
+                ) {
+                    val newest = projects.first()
+                    vm.autoStartId = newest.id
+                    onAuto(newest.id)
+                }
+            }
             item { SectionTitle("Imported videos") }
             items(projects, key = { it.id }) { p ->
                 ProjectRow(p, onClick = { onOpenProject(p.id) })

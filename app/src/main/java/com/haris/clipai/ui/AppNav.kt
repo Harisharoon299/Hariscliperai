@@ -158,7 +158,8 @@ fun AppNav(vm: AppViewModel) {
                 ImportScreen(
                     vm = vm,
                     onOpenProject = { nav.navigate(Routes.project(it)) },
-                    onMerge = { nav.navigate(Routes.MERGE) }
+                    onMerge = { nav.navigate(Routes.MERGE) },
+                    onAuto = { nav.navigate(Routes.auto(it)) }
                 )
             }
             composable(Routes.HISTORY) {
