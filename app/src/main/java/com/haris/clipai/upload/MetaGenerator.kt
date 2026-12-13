@@ -8,7 +8,10 @@ data class UploadDraft(
     val name: String,
     val vertical: Boolean,
     val durationSec: Long,
-    val transcript: String
+    val transcript: String,
+    val presetTitle: String? = null,
+    val presetDescription: String? = null,
+    val presetTags: List<String>? = null
 )
 
 data class MetaSuggestion(val title: String, val description: String, val tags: List<String>)

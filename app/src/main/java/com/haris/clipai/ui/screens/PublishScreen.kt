@@ -89,7 +89,18 @@ fun PublishScreen(vm: AppViewModel, onBack: () -> Unit, onSettings: () -> Unit) 
         tags = m.tags.joinToString(", ")
     }
 
-    LaunchedEffect(draft?.uri) { draft?.let { suggest(it) } }
+    LaunchedEffect(draft?.uri) {
+        draft?.let { d ->
+            val pt = d.presetTitle
+            if (pt != null) {
+                title = pt
+                description = d.presetDescription ?: ""
+                tags = d.presetTags?.joinToString(", ") ?: ""
+            } else {
+                suggest(d)
+            }
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {

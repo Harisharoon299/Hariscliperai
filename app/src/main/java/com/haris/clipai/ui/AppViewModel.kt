@@ -21,6 +21,9 @@ import com.haris.clipai.data.AppSettings
 import com.haris.clipai.data.AspectRatio
 import com.haris.clipai.data.ImportUiState
 import com.haris.clipai.data.Integrations
+import com.haris.clipai.studio.StudioEngine
+import com.haris.clipai.studio.StudioShort
+import com.haris.clipai.studio.StudioStore
 import com.haris.clipai.net.LinkImporter
 import com.haris.clipai.trending.TrendingManager
 import com.haris.clipai.upload.UploadDraft
@@ -241,7 +244,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         twitchSecret = prefs.getString("ig_tsec", "") ?: "",
         oauthId = prefs.getString("ig_oid", "") ?: "",
         oauthSecret = prefs.getString("ig_osec", "") ?: "",
-        refreshToken = prefs.getString("ig_refresh", "") ?: ""
+        refreshToken = prefs.getString("ig_refresh", "") ?: "",
+        geminiKey = prefs.getString("ig_gem", "") ?: "",
+        geminiModel = prefs.getString("ig_gmodel", "gemini-2.0-flash") ?: "gemini-2.0-flash",
+        pexelsKey = prefs.getString("ig_pex", "") ?: ""
     )
 
     fun setIntegrations(i: Integrations) {
@@ -253,6 +259,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .putString("ig_oid", i.oauthId)
             .putString("ig_osec", i.oauthSecret)
             .putString("ig_refresh", i.refreshToken)
+            .putString("ig_gem", i.geminiKey)
+            .putString("ig_gmodel", i.geminiModel)
+            .putString("ig_pex", i.pexelsKey)
             .apply()
         _integrations.value = i
     }
@@ -264,6 +273,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         { _integrations.value },
         { token -> setIntegrations(_integrations.value.copy(refreshToken = token)) }
     )
+
+    // ---------- AI Studio (brand-new shorts waiting for approval) ----------
+
+    private val studioStore = StudioStore(app)
+    private val _studioShorts = MutableStateFlow<List<StudioShort>>(emptyList())
+    val studioShorts: StateFlow<List<StudioShort>> = _studioShorts.asStateFlow()
+
+    val studio = StudioEngine(
+        app, viewModelScope,
+        { _integrations.value },
+        { _projects.value },
+        trending,
+        { _captionStyle.value },
+        studioStore
+    ) { s ->
+        val list = listOf(s) + _studioShorts.value
+        _studioShorts.value = list
+        viewModelScope.launch(Dispatchers.IO) { studioStore.save(list) }
+    }
+
+    fun loadStudio() {
+        viewModelScope.launch {
+            _studioShorts.value = withContext(Dispatchers.IO) { studioStore.load() }
+        }
+    }
+
+    fun updateStudioShort(s: StudioShort) {
+        val list = _studioShorts.value.map { if (it.id == s.id) s else it }
+        _studioShorts.value = list
+        viewModelScope.launch(Dispatchers.IO) { studioStore.save(list) }
+    }
+
+    fun deleteStudioShort(s: StudioShort) {
+        val list = _studioShorts.value.filter { it.id != s.id }
+        _studioShorts.value = list
+        viewModelScope.launch(Dispatchers.IO) {
+            java.io.File(s.filePath).delete()
+            studioStore.save(list)
+        }
+    }
 
     /** The clip the Upload screen starts with (null = the user picks one there). */
     var uploadDraft by mutableStateOf<UploadDraft?>(null)
@@ -281,6 +330,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        studio.cancel()
         link.cancel()
         upload.cancel()
         auto.cancel()

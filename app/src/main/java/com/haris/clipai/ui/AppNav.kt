@@ -39,6 +39,7 @@ import com.haris.clipai.ui.screens.ProjectScreen
 import com.haris.clipai.ui.screens.PublishScreen
 import com.haris.clipai.ui.screens.SettingsScreen
 import com.haris.clipai.ui.screens.SplashScreen
+import com.haris.clipai.ui.screens.StudioScreen
 import com.haris.clipai.ui.screens.SubtitleScreen
 import com.haris.clipai.ui.screens.TrendingScreen
 import com.haris.clipai.ui.theme.Charcoal
@@ -59,6 +60,7 @@ object Routes {
     const val MERGE = "merge"
     const val TRENDING = "trending"
     const val PUBLISH = "publish"
+    const val STUDIO = "studio"
     const val SUBTITLES = "subtitles/{id}/{start}/{end}/{ratio}"
     fun project(id: String) = "project/$id"
     fun clip(id: String) = "clip/$id"
@@ -151,7 +153,8 @@ fun AppNav(vm: AppViewModel) {
                     vm = vm,
                     onImport = { nav.navigateTab(Routes.IMPORT) },
                     onHistory = { nav.navigateTab(Routes.HISTORY) },
-                    onOpenProject = { nav.navigate(Routes.project(it)) }
+                    onOpenProject = { nav.navigate(Routes.project(it)) },
+                    onStudio = { nav.navigate(Routes.STUDIO) }
                 )
             }
             composable(Routes.IMPORT) {
@@ -188,6 +191,14 @@ fun AppNav(vm: AppViewModel) {
             }
             composable(Routes.TRENDING) {
                 TrendingScreen(vm = vm, onSettings = { nav.navigateTab(Routes.SETTINGS) })
+            }
+            composable(Routes.STUDIO) {
+                StudioScreen(
+                    vm = vm,
+                    onBack = { nav.popBackStack() },
+                    onUpload = { nav.navigate(Routes.PUBLISH) },
+                    onSettings = { nav.navigateTab(Routes.SETTINGS) }
+                )
             }
             composable(Routes.PUBLISH) {
                 PublishScreen(

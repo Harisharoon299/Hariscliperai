@@ -61,7 +61,8 @@ fun HomeScreen(
     vm: AppViewModel,
     onImport: () -> Unit,
     onHistory: () -> Unit,
-    onOpenProject: (String) -> Unit
+    onOpenProject: (String) -> Unit,
+    onStudio: () -> Unit
 ) {
     val projects by vm.projects.collectAsStateWithLifecycle()
     val loaded by vm.loaded.collectAsStateWithLifecycle()
@@ -90,6 +91,17 @@ fun HomeScreen(
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(16.dp))
                 NeonButton("Import video", icon = Icons.Filled.VideoLibrary, onClick = onImport)
+            }
+        }
+        item {
+            AppCard(Modifier.fillMaxWidth()) {
+                Text("AI Studio", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "New shorts made for you: topic, script, voice, footage, captions. You only approve.",
+                    color = TextSecondary, style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(10.dp))
+                NeonButton("Open AI Studio", icon = Icons.Filled.Bolt, onClick = onStudio)
             }
         }
         item {

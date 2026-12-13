@@ -118,6 +118,9 @@ fun SettingsScreen(vm: AppViewModel) {
             var tsec by remember(cfg) { mutableStateOf(cfg.twitchSecret) }
             var oid by remember(cfg) { mutableStateOf(cfg.oauthId) }
             var osec by remember(cfg) { mutableStateOf(cfg.oauthSecret) }
+            var gem by remember(cfg) { mutableStateOf(cfg.geminiKey) }
+            var gmodel by remember(cfg) { mutableStateOf(cfg.geminiModel) }
+            var pex by remember(cfg) { mutableStateOf(cfg.pexelsKey) }
             AppCard(Modifier.fillMaxWidth()) {
                 Text("Integrations (optional, free)", style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -131,6 +134,9 @@ fun SettingsScreen(vm: AppViewModel) {
                 KeyField("Twitch Client Secret", tsec) { tsec = it }
                 KeyField("Google OAuth Client ID (upload)", oid) { oid = it }
                 KeyField("Google OAuth Client Secret", osec) { osec = it }
+                KeyField("Gemini API key (AI Studio scripts)", gem) { gem = it }
+                KeyField("Gemini model name", gmodel) { gmodel = it }
+                KeyField("Pexels API key (stock footage)", pex) { pex = it }
                 Spacer(Modifier.height(8.dp))
                 NeonButton("Save keys", Modifier.fillMaxWidth()) {
                     vm.setIntegrations(
@@ -140,7 +146,10 @@ fun SettingsScreen(vm: AppViewModel) {
                             twitchId = tid.trim(),
                             twitchSecret = tsec.trim(),
                             oauthId = oid.trim(),
-                            oauthSecret = osec.trim()
+                            oauthSecret = osec.trim(),
+                            geminiKey = gem.trim(),
+                            geminiModel = gmodel.trim().ifBlank { "gemini-2.0-flash" },
+                            pexelsKey = pex.trim()
                         )
                     )
                 }

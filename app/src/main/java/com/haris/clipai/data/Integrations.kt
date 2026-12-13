@@ -8,7 +8,10 @@ data class Integrations(
     val twitchSecret: String = "",
     val oauthId: String = "",
     val oauthSecret: String = "",
-    val refreshToken: String = ""
+    val refreshToken: String = "",
+    val geminiKey: String = "",
+    val geminiModel: String = "gemini-2.0-flash",
+    val pexelsKey: String = ""
 ) {
     val youtubeReady: Boolean get() = ytApiKey.isNotBlank()
     val twitchReady: Boolean get() = twitchId.isNotBlank() && twitchSecret.isNotBlank()
