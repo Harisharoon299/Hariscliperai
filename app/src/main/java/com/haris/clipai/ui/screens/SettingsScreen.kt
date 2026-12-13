@@ -121,6 +121,7 @@ fun SettingsScreen(vm: AppViewModel) {
             var gem by remember(cfg) { mutableStateOf(cfg.geminiKey) }
             var gmodel by remember(cfg) { mutableStateOf(cfg.geminiModel) }
             var pex by remember(cfg) { mutableStateOf(cfg.pexelsKey) }
+            var pix by remember(cfg) { mutableStateOf(cfg.pixabayKey) }
             AppCard(Modifier.fillMaxWidth()) {
                 Text("Integrations (optional, free)", style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -137,6 +138,7 @@ fun SettingsScreen(vm: AppViewModel) {
                 KeyField("Gemini API key (AI Studio scripts)", gem) { gem = it }
                 KeyField("Gemini model name", gmodel) { gmodel = it }
                 KeyField("Pexels API key (stock footage)", pex) { pex = it }
+                KeyField("Pixabay API key (stock footage, alternative)", pix) { pix = it }
                 Spacer(Modifier.height(8.dp))
                 NeonButton("Save keys", Modifier.fillMaxWidth()) {
                     vm.setIntegrations(
@@ -149,7 +151,8 @@ fun SettingsScreen(vm: AppViewModel) {
                             oauthSecret = osec.trim(),
                             geminiKey = gem.trim(),
                             geminiModel = gmodel.trim().ifBlank { "gemini-2.0-flash" },
-                            pexelsKey = pex.trim()
+                            pexelsKey = pex.trim(),
+                            pixabayKey = pix.trim()
                         )
                     )
                 }

@@ -247,7 +247,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshToken = prefs.getString("ig_refresh", "") ?: "",
         geminiKey = prefs.getString("ig_gem", "") ?: "",
         geminiModel = prefs.getString("ig_gmodel", "gemini-2.0-flash") ?: "gemini-2.0-flash",
-        pexelsKey = prefs.getString("ig_pex", "") ?: ""
+        pexelsKey = prefs.getString("ig_pex", "") ?: "",
+        pixabayKey = prefs.getString("ig_pix", "") ?: ""
     )
 
     fun setIntegrations(i: Integrations) {
@@ -262,6 +263,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .putString("ig_gem", i.geminiKey)
             .putString("ig_gmodel", i.geminiModel)
             .putString("ig_pex", i.pexelsKey)
+            .putString("ig_pix", i.pixabayKey)
             .apply()
         _integrations.value = i
     }

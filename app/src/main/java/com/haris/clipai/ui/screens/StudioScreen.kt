@@ -137,13 +137,13 @@ fun StudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Unit, onS
                         color = Danger, style = MaterialTheme.typography.labelMedium
                     )
                 }
-                if (visuals != VisualMode.GAMEPLAY && cfg.pexelsKey.isBlank()) {
+                if (visuals != VisualMode.GAMEPLAY && cfg.pexelsKey.isBlank() && cfg.pixabayKey.isBlank()) {
                     Text(
-                        "No Pexels key: stock footage is skipped and your gameplay is used.",
+                        "No stock-footage key (Pexels or Pixabay): your own gameplay is used instead.",
                         color = Danger, style = MaterialTheme.typography.labelMedium
                     )
                 }
-                if (projects.isEmpty() && (visuals != VisualMode.STOCK || cfg.pexelsKey.isBlank())) {
+                if (projects.isEmpty() && (visuals != VisualMode.STOCK || (cfg.pexelsKey.isBlank() && cfg.pixabayKey.isBlank()))) {
                     Text(
                         "Import at least one gameplay video first: it is used as footage.",
                         color = Danger, style = MaterialTheme.typography.labelMedium

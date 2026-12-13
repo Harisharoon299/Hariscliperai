@@ -436,11 +436,16 @@ class StudioEngine(
             VisualMode.GAMEPLAY -> false
             VisualMode.MIX -> k % 2 == 0
         }
-        if (wantStock && cfg.pexelsKey.isNotBlank()) {
+        if (wantStock && (cfg.pexelsKey.isNotBlank() || cfg.pixabayKey.isNotBlank())) {
             try {
                 val need = ((durMs + 999) / 1000).toInt()
+                val q = query.ifBlank { "gaming" }
                 val clips = withContext(Dispatchers.IO) {
-                    PexelsClient.search(cfg.pexelsKey, query.ifBlank { "gaming" }, need)
+                    var found = if (cfg.pexelsKey.isNotBlank()) PexelsClient.search(cfg.pexelsKey, q, need) else emptyList()
+                    if (found.isEmpty() && cfg.pixabayKey.isNotBlank()) {
+                        found = PixabayClient.search(cfg.pixabayKey, q, need)
+                    }
+                    found
                 }
                 val clip = clips.firstOrNull()
                 if (clip != null) {
@@ -461,7 +466,7 @@ class StudioEngine(
             val start = if (maxStart > 0L) Random.nextLong(maxStart) else 0L
             return p.uri to start
         }
-        throw IOException("No footage available: import a gameplay video, or add a free Pexels key in Settings.")
+        throw IOException("No footage available: import a gameplay video, or add a free Pexels or Pixabay key in Settings.")
     }
 
     private suspend fun export(comp: Composition, out: File, onProgress: (Float) -> Unit) {

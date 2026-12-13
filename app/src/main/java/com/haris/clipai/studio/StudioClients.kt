@@ -89,6 +89,25 @@ object PexelsClient {
     }
 }
 
+/** Free stock videos from Pixabay (free API key, free to use). Alternative to Pexels. */
+object PixabayClient {
+    fun search(key: String, query: String, minSeconds: Int): List<PexelsClient.Clip> {
+        val url = "https://pixabay.com/api/videos/?key=${enc(key)}&q=${enc(query)}&per_page=10&safesearch=true"
+        val hits = JSONObject(Http.get(url)).optJSONArray("hits") ?: return emptyList()
+        val out = ArrayList<PexelsClient.Clip>()
+        for (i in 0 until hits.length()) {
+            val h = hits.getJSONObject(i)
+            val dur = h.optInt("duration")
+            if (dur < minSeconds) continue
+            val vids = h.optJSONObject("videos") ?: continue
+            val link = listOf("medium", "small", "large", "tiny").map { vids.optJSONObject(it)?.optString("url").orEmpty() }
+                .firstOrNull { it.isNotBlank() } ?: continue
+            out.add(PexelsClient.Clip(link, dur))
+        }
+        return out
+    }
+}
+
 /** Reads the signed-in YouTube channel's best videos so new shorts follow what already works. */
 object ChannelInsights {
     fun topTitles(accessToken: String): List<String> {
