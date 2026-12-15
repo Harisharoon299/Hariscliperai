@@ -21,6 +21,12 @@ import com.haris.clipai.data.AppSettings
 import com.haris.clipai.data.AspectRatio
 import com.haris.clipai.data.ImportUiState
 import com.haris.clipai.data.Integrations
+import com.haris.clipai.shorts.ShortProject
+import com.haris.clipai.shorts.ShortsEngine
+import com.haris.clipai.shorts.ShortsStore
+import com.haris.clipai.shorts.SuggestedTime
+import com.haris.clipai.studio.PostingTime
+import com.haris.clipai.upload.YouTubeAuth
 import com.haris.clipai.studio.StudioEngine
 import com.haris.clipai.studio.StudioShort
 import com.haris.clipai.studio.StudioStore
@@ -248,7 +254,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         geminiKey = prefs.getString("ig_gem", "") ?: "",
         geminiModel = prefs.getString("ig_gmodel", "gemini-2.0-flash") ?: "gemini-2.0-flash",
         pexelsKey = prefs.getString("ig_pex", "") ?: "",
-        pixabayKey = prefs.getString("ig_pix", "") ?: ""
+        pixabayKey = prefs.getString("ig_pix", "") ?: "",
+        elevenKey = prefs.getString("ig_el", "") ?: "",
+        elevenVoice = prefs.getString("ig_elv", "") ?: ""
     )
 
     fun setIntegrations(i: Integrations) {
@@ -264,6 +272,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .putString("ig_gmodel", i.geminiModel)
             .putString("ig_pex", i.pexelsKey)
             .putString("ig_pix", i.pixabayKey)
+            .putString("ig_el", i.elevenKey)
+            .putString("ig_elv", i.elevenVoice)
             .apply()
         _integrations.value = i
     }
@@ -316,6 +326,69 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------- Shorts AI Studio: five-stage pipeline ----------
+
+    private val shortsStore = ShortsStore(app)
+    private val _shorts = MutableStateFlow<List<ShortProject>>(emptyList())
+    val shorts: StateFlow<List<ShortProject>> = _shorts.asStateFlow()
+    var currentShortId by mutableStateOf<String?>(null)
+    var dailyTarget by mutableStateOf(prefs.getInt("daily_target", 3))
+        private set
+
+    fun setDailyTarget(n: Int) {
+        dailyTarget = n
+        prefs.edit().putInt("daily_target", n).apply()
+    }
+
+    val shortsEngine = ShortsEngine(
+        app, viewModelScope,
+        { _integrations.value },
+        { _projects.value },
+        { _captionStyle.value },
+        shortsStore
+    ) { p -> upsertShort(p) }
+
+    fun upsertShort(p: ShortProject) {
+        val list = _shorts.value
+        val idx = list.indexOfFirst { it.id == p.id }
+        _shorts.value = if (idx >= 0) list.toMutableList().also { it[idx] = p } else listOf(p) + list
+        viewModelScope.launch(Dispatchers.IO) { shortsStore.save(_shorts.value) }
+    }
+
+    fun deleteShort(p: ShortProject) {
+        _shorts.value = _shorts.value.filter { it.id != p.id }
+        viewModelScope.launch(Dispatchers.IO) {
+            shortsStore.dirFor(p.id).deleteRecursively()
+            shortsStore.save(_shorts.value)
+        }
+    }
+
+    fun loadShorts() {
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) { shortsStore.load() }
+            if (_shorts.value.isEmpty()) _shorts.value = saved
+        }
+    }
+
+    private val _suggested = MutableStateFlow(SuggestedTime(19, 30, false))
+    val suggested: StateFlow<SuggestedTime> = _suggested.asStateFlow()
+
+    fun loadSuggestedTime() {
+        viewModelScope.launch {
+            val cfg = _integrations.value
+            if (cfg.connected && cfg.uploadReady) {
+                try {
+                    val hour = withContext(Dispatchers.IO) {
+                        PostingTime.bestHourPkt(YouTubeAuth.refresh(cfg.oauthId, cfg.oauthSecret, cfg.refreshToken))
+                    }
+                    if (hour != null) _suggested.value = SuggestedTime(hour, 0, true)
+                } catch (e: Exception) {
+                    // keep the general suggestion
+                }
+            }
+        }
+    }
+
     /** The clip the Upload screen starts with (null = the user picks one there). */
     var uploadDraft by mutableStateOf<UploadDraft?>(null)
 
@@ -332,6 +405,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        shortsEngine.cancel()
         studio.cancel()
         link.cancel()
         upload.cancel()

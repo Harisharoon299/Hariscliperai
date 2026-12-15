@@ -95,13 +95,13 @@ fun HomeScreen(
         }
         item {
             AppCard(Modifier.fillMaxWidth()) {
-                Text("AI Studio", style = MaterialTheme.typography.titleLarge)
+                Text("SHORTS AI STUDIO", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "New shorts made for you: topic, script, voice, footage, captions. You only approve.",
+                    "One topic in. Script, footage, voice, edit and subtitles out. You review and approve every stage.",
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(10.dp))
-                NeonButton("Open AI Studio", icon = Icons.Filled.Bolt, onClick = onStudio)
+                NeonButton("Open Shorts AI Studio", icon = Icons.Filled.Bolt, onClick = onStudio)
             }
         }
         item {

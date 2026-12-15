@@ -13,7 +13,10 @@ private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
 /** Google Gemini with the user's own free key. Throws on any problem. */
 object GeminiClient {
-    fun generateJson(key: String, model: String, prompt: String): JSONObject {
+    @Volatile private var failedModel: String? = null
+    @Volatile private var replacement: String? = null
+
+    private fun call(key: String, model: String, prompt: String): JSONObject {
         val body = JSONObject().put(
             "contents",
             JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt))))
@@ -26,6 +29,46 @@ object GeminiClient {
         val b = text.lastIndexOf('}')
         if (a < 0 || b <= a) throw IOException("The AI answer was not in the expected format.")
         return JSONObject(text.substring(a, b + 1))
+    }
+
+    /** Uses the configured model; if Google says it is retired, switches to the newest Flash model. */
+    fun generateJson(key: String, model: String, prompt: String): JSONObject {
+        val first = if (failedModel == model && replacement != null) replacement!! else model
+        try {
+            return call(key, first, prompt)
+        } catch (e: com.haris.clipai.net.HttpException) {
+            val msg = e.message ?: ""
+            val retired = e.code == 404 || msg.contains("no longer available", true) ||
+                msg.contains("not found", true) || msg.contains("not supported", true)
+            if (!retired) throw e
+            val next = pickModel(key) ?: throw e
+            if (next == first) throw e
+            failedModel = model
+            replacement = next
+            return call(key, next, prompt)
+        }
+    }
+
+    /** Asks Google which models this key can use and picks the newest plain "gemini-N-flash". */
+    private fun pickModel(key: String): String? {
+        val json = Http.getJson("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${enc(key)}")
+        val arr = json.optJSONArray("models") ?: return null
+        val plain = Regex("^gemini-(\\d+(?:\\.\\d+)?)-flash$")
+        val ok = ArrayList<Pair<Double, String>>()
+        val loose = ArrayList<String>()
+        for (i in 0 until arr.length()) {
+            val m = arr.getJSONObject(i)
+            val name = m.optString("name").removePrefix("models/")
+            val methods = m.optJSONArray("supportedGenerationMethods") ?: continue
+            val canGenerate = (0 until methods.length()).any { methods.getString(it) == "generateContent" }
+            if (!canGenerate) continue
+            val match = plain.find(name)
+            if (match != null) ok.add(match.groupValues[1].toDouble() to name)
+            else if (name.contains("flash") && listOf("image", "tts", "live", "audio", "embed").none { name.contains(it) }) {
+                loose.add(name)
+            }
+        }
+        return ok.maxByOrNull { it.first }?.second ?: loose.firstOrNull()
     }
 }
 
@@ -105,6 +148,43 @@ object PixabayClient {
             out.add(PexelsClient.Clip(link, dur))
         }
         return out
+    }
+}
+
+/** Works out the hour (Pakistan time) when this channel's recent videos got the most views. */
+object PostingTime {
+    fun bestHourPkt(accessToken: String): Int? {
+        val h = mapOf("Authorization" to "Bearer $accessToken")
+        val ch = Http.getJson("https://www.googleapis.com/youtube/v3/channels?part=contentDetails&mine=true", h)
+        val uploads = ch.optJSONArray("items")?.optJSONObject(0)?.optJSONObject("contentDetails")
+            ?.optJSONObject("relatedPlaylists")?.optString("uploads").orEmpty()
+        if (uploads.isBlank()) return null
+        val pl = Http.getJson(
+            "https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&maxResults=50&playlistId=${enc(uploads)}", h
+        )
+        val items = pl.optJSONArray("items") ?: return null
+        val ids = (0 until items.length()).mapNotNull {
+            items.getJSONObject(it).optJSONObject("contentDetails")?.optString("videoId")?.takeIf { id -> id.isNotBlank() }
+        }
+        if (ids.size < 5) return null
+        val vids = Http.getJson(
+            "https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=${enc(ids.joinToString(","))}", h
+        )
+        val arr = vids.optJSONArray("items") ?: return null
+        val weights = LongArray(24)
+        val zone = java.time.ZoneId.of("Asia/Karachi")
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val at = o.optJSONObject("snippet")?.optString("publishedAt").orEmpty()
+            val views = o.optJSONObject("statistics")?.optString("viewCount")?.toLongOrNull() ?: 0L
+            try {
+                val hour = java.time.Instant.parse(at).atZone(zone).hour
+                weights[hour] += views + 1
+            } catch (e: Exception) {
+            }
+        }
+        val best = weights.indices.maxByOrNull { weights[it] } ?: return null
+        return if (weights[best] > 0) best else null
     }
 }
 

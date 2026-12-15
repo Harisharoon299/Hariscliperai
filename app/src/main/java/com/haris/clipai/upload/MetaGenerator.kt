@@ -11,7 +11,8 @@ data class UploadDraft(
     val transcript: String,
     val presetTitle: String? = null,
     val presetDescription: String? = null,
-    val presetTags: List<String>? = null
+    val presetTags: List<String>? = null,
+    val presetScheduleAt: Long? = null
 )
 
 data class MetaSuggestion(val title: String, val description: String, val tags: List<String>)

@@ -436,37 +436,52 @@ class StudioEngine(
             VisualMode.GAMEPLAY -> false
             VisualMode.MIX -> k % 2 == 0
         }
-        if (wantStock && (cfg.pexelsKey.isNotBlank() || cfg.pixabayKey.isNotBlank())) {
-            try {
-                val need = ((durMs + 999) / 1000).toInt()
-                val q = query.ifBlank { "gaming" }
-                val clips = withContext(Dispatchers.IO) {
-                    var found = if (cfg.pexelsKey.isNotBlank()) PexelsClient.search(cfg.pexelsKey, q, need) else emptyList()
-                    if (found.isEmpty() && cfg.pixabayKey.isNotBlank()) {
-                        found = PixabayClient.search(cfg.pixabayKey, q, need)
-                    }
-                    found
+        val order = if (wantStock) listOf(true, false) else listOf(false, true)
+        for (useStock in order) {
+            val r = if (useStock) stockVisual(query, durMs, k, cfg, work) else gameplayVisual(durMs)
+            if (r != null) return r
+        }
+        throw IOException(
+            "No footage found. Import a gameplay video, or add a free Pexels or Pixabay key in Settings."
+        )
+    }
+
+    private suspend fun stockVisual(
+        query: String,
+        durMs: Long,
+        k: Int,
+        cfg: Integrations,
+        work: File
+    ): Pair<String, Long>? {
+        if (cfg.pexelsKey.isBlank() && cfg.pixabayKey.isBlank()) return null
+        try {
+            val need = ((durMs + 999) / 1000).toInt()
+            val q = query.ifBlank { "gaming" }
+            val clips = withContext(Dispatchers.IO) {
+                var found = if (cfg.pexelsKey.isNotBlank()) PexelsClient.search(cfg.pexelsKey, q, need) else emptyList()
+                if (found.isEmpty() && cfg.pixabayKey.isNotBlank()) {
+                    found = PixabayClient.search(cfg.pixabayKey, q, need)
                 }
-                val clip = clips.firstOrNull()
-                if (clip != null) {
-                    val f = File(work, "s$k.mp4")
-                    withContext(Dispatchers.IO) { PexelsClient.download(clip.url, f) { isActive } }
-                    return Uri.fromFile(f).toString() to 0L
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // fall back to your own gameplay below
+                found
             }
+            val clip = clips.firstOrNull() ?: return null
+            val f = File(work, "s$k.mp4")
+            withContext(Dispatchers.IO) { PexelsClient.download(clip.url, f) { isActive } }
+            return Uri.fromFile(f).toString() to 0L
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
         }
+    }
+
+    private fun gameplayVisual(durMs: Long): Pair<String, Long>? {
         val pool = projects().filter { it.durationMs >= durMs + 1000L }
-        if (pool.isNotEmpty()) {
-            val p = pool.random()
-            val maxStart = (p.durationMs - durMs).coerceAtLeast(0L)
-            val start = if (maxStart > 0L) Random.nextLong(maxStart) else 0L
-            return p.uri to start
-        }
-        throw IOException("No footage available: import a gameplay video, or add a free Pexels or Pixabay key in Settings.")
+        if (pool.isEmpty()) return null
+        val p = pool.random()
+        val maxStart = (p.durationMs - durMs).coerceAtLeast(0L)
+        val start = if (maxStart > 0L) Random.nextLong(maxStart) else 0L
+        return p.uri to start
     }
 
     private suspend fun export(comp: Composition, out: File, onProgress: (Float) -> Unit) {

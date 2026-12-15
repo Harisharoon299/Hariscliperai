@@ -76,6 +76,20 @@ object Http {
         return r.body
     }
 
+    /** POST JSON and return the raw bytes of the answer (for audio). Throws [HttpException] on errors. */
+    fun postBytes(url: String, body: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 120_000): ByteArray {
+        val c = open("POST", url, headers + mapOf("Content-Type" to "application/json"), timeoutMs)
+        try {
+            c.doOutput = true
+            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = c.responseCode
+            if (code in 200..299) return c.inputStream.use { it.readBytes() }
+            throw HttpException(code, errorMessage(readBody(c, code), code))
+        } finally {
+            c.disconnect()
+        }
+    }
+
     fun form(fields: Map<String, String>): String =
         fields.entries.joinToString("&") {
             URLEncoder.encode(it.key, "UTF-8") + "=" + URLEncoder.encode(it.value, "UTF-8")
@@ -94,7 +108,10 @@ object Http {
         val parsed = try {
             val o = JSONObject(body)
             val err = o.opt("error")
+            val detail = o.opt("detail")
             when {
+                detail is JSONObject -> detail.optString("message").takeIf { it.isNotBlank() }
+                detail is String && detail.isNotBlank() -> detail
                 err is JSONObject -> err.optString("message").takeIf { it.isNotBlank() }
                 err is String && err.isNotBlank() ->
                     err + (o.optString("error_description").takeIf { it.isNotBlank() }?.let { ": $it" } ?: "")

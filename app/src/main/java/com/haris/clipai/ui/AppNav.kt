@@ -39,6 +39,7 @@ import com.haris.clipai.ui.screens.ProjectScreen
 import com.haris.clipai.ui.screens.PublishScreen
 import com.haris.clipai.ui.screens.SettingsScreen
 import com.haris.clipai.ui.screens.SplashScreen
+import com.haris.clipai.ui.screens.ShortsStudioScreen
 import com.haris.clipai.ui.screens.StudioScreen
 import com.haris.clipai.ui.screens.SubtitleScreen
 import com.haris.clipai.ui.screens.TrendingScreen
@@ -193,7 +194,7 @@ fun AppNav(vm: AppViewModel) {
                 TrendingScreen(vm = vm, onSettings = { nav.navigateTab(Routes.SETTINGS) })
             }
             composable(Routes.STUDIO) {
-                StudioScreen(
+                ShortsStudioScreen(
                     vm = vm,
                     onBack = { nav.popBackStack() },
                     onUpload = { nav.navigate(Routes.PUBLISH) },

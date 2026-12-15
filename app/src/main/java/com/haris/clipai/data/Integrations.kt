@@ -12,7 +12,9 @@ data class Integrations(
     val geminiKey: String = "",
     val geminiModel: String = "gemini-2.0-flash",
     val pexelsKey: String = "",
-    val pixabayKey: String = ""
+    val pixabayKey: String = "",
+    val elevenKey: String = "",
+    val elevenVoice: String = ""
 ) {
     val youtubeReady: Boolean get() = ytApiKey.isNotBlank()
     val twitchReady: Boolean get() = twitchId.isNotBlank() && twitchSecret.isNotBlank()

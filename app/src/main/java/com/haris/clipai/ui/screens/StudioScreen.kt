@@ -143,9 +143,9 @@ fun StudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Unit, onS
                         color = Danger, style = MaterialTheme.typography.labelMedium
                     )
                 }
-                if (projects.isEmpty() && (visuals != VisualMode.STOCK || (cfg.pexelsKey.isBlank() && cfg.pixabayKey.isBlank()))) {
+                if (projects.isEmpty() && cfg.pexelsKey.isBlank() && cfg.pixabayKey.isBlank()) {
                     Text(
-                        "Import at least one gameplay video first: it is used as footage.",
+                        "No footage yet: import a gameplay video, or add a Pexels / Pixabay key in Settings.",
                         color = Danger, style = MaterialTheme.typography.labelMedium
                     )
                 }

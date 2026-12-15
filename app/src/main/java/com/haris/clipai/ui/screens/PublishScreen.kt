@@ -91,6 +91,8 @@ fun PublishScreen(vm: AppViewModel, onBack: () -> Unit, onSettings: () -> Unit) 
 
     LaunchedEffect(draft?.uri) {
         draft?.let { d ->
+            val sched = d.presetScheduleAt
+            if (sched != null && sched > System.currentTimeMillis() + 10 * 60_000L) scheduleAt = sched
             val pt = d.presetTitle
             if (pt != null) {
                 title = pt
