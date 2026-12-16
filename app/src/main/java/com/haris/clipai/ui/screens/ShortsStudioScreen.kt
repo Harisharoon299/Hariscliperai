@@ -614,14 +614,14 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
             title = { Text("Daily target") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChipLine { listOf(1, 2, 3, 4, 5, 10).forEach { n -> Pick("$n", target == n) { vm.setDailyTarget(n); showTarget = false } } }
+                    ChipLine { listOf(1, 2, 3, 4, 5, 10).forEach { n -> Pick("$n", target == n) { vm.saveDailyTarget(n); showTarget = false } } }
                     OutlinedTextField(value = custom, onValueChange = { custom = it.filter { c -> c.isDigit() }.take(3) },
                         label = { Text("Custom number") }, singleLine = true)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    custom.toIntOrNull()?.let { if (it in 1..100) vm.setDailyTarget(it) }
+                    custom.toIntOrNull()?.let { if (it in 1..100) vm.saveDailyTarget(it) }
                     showTarget = false
                 }) { Text("Set", color = Neon) }
             }

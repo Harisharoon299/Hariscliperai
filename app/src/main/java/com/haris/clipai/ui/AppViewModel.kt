@@ -335,7 +335,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var dailyTarget by mutableStateOf(prefs.getInt("daily_target", 3))
         private set
 
-    fun setDailyTarget(n: Int) {
+    fun saveDailyTarget(n: Int) {
         dailyTarget = n
         prefs.edit().putInt("daily_target", n).apply()
     }
