@@ -37,6 +37,24 @@ object GeminiTts {
     @Volatile private var model: String? = null
 
     fun synth(key: String, voice: String, prompt: String): Pair<ByteArray, Int> {
+        var last: Exception? = null
+        for (attempt in 0 until 3) {
+            try {
+                return synthOnce(key, voice, prompt)
+            } catch (e: HttpException) {
+                last = e
+                val m = (e.message ?: "").lowercase()
+                if (e.code == 503 || m.contains("high demand") || m.contains("overloaded") || m.contains("try again")) {
+                    Thread.sleep(3000L * (attempt + 1))
+                    continue
+                }
+                throw e
+            }
+        }
+        throw last ?: IOException("Gemini voice is busy. Try again in a minute.")
+    }
+
+    private fun synthOnce(key: String, voice: String, prompt: String): Pair<ByteArray, Int> {
         val m = model ?: pickModel(key) ?: "gemini-2.5-flash-preview-tts"
         try {
             return call(key, m, voice, prompt)

@@ -175,7 +175,7 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
         val p = ShortProject(
             id = UUID.randomUUID().toString().take(8), topic = topic.trim(), category = category.trim(),
             targetSec = durationSec, language = language, tone = tone, voiceType = voiceType,
-            engine = engine, footage = FootageMode.AI_IMAGES
+            engine = engine, footage = FootageMode.WEB
         )
         vm.upsertShort(p)
         vm.currentShortId = p.id
@@ -284,6 +284,10 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                     if (p.scenes.isEmpty()) {
                         Text("Write a topic above and press GENERATE SCRIPT.", color = TextSecondary,
                             style = MaterialTheme.typography.bodyMedium)
+                        if (p.statusOf(Stage.SCRIPT) == StageStatus.FAILED) {
+                            Spacer(Modifier.height(6.dp))
+                            NeonButton("Try again", enabled = !busy) { vm.shortsEngine.generateScript(p) }
+                        }
                     } else {
                         Text(p.title, style = MaterialTheme.typography.titleMedium)
                         if (p.hook.isNotBlank()) Text("HOOK: ${p.hook}", style = MaterialTheme.typography.bodyMedium)
@@ -320,8 +324,13 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                             Pick(m.label, p.footage == m) { vm.upsertShort(p.copy(footage = m)) }
                         }
                     }
+                    if (p.footage == FootageMode.WEB) {
+                        Text("Finds free-to-use videos about your topic (Pexels/Pixabay if you added keys, otherwise Wikimedia Commons), " +
+                            "downloads them and cuts clips. Credits are added to the description automatically.",
+                            color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+                    }
                     if (p.footage == FootageMode.AI_IMAGES) {
-                        Text("AI pictures come from the free Pollinations service. No key needed.",
+                        Text("AI pictures (free, no key) are animated with zoom and pan. Real AI video generators are paid, so they are not used.",
                             color = TextSecondary, style = MaterialTheme.typography.labelMedium)
                     }
                     if (p.footage == FootageMode.STOCK && cfg.pexelsKey.isBlank() && cfg.pixabayKey.isBlank()) {
@@ -393,7 +402,7 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                         }
                     }
                     if (p.scenes.any { it.durMs > 0 }) {
-                        Text("Voiceover ready · ${p.scenes.sumOf { it.durMs } / 1000}s", color = TextSecondary,
+                        Text("Voiceover ready · ${p.scenes.sumOf { it.durMs } / 1000}s (target ${p.targetSec}s)", color = TextSecondary,
                             style = MaterialTheme.typography.labelMedium)
                     }
                     p.errors[Stage.VOICE]?.let { Text(it, color = Danger, style = MaterialTheme.typography.labelMedium) }
@@ -568,7 +577,7 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                                 vm.uploadDraft = UploadDraft(
                                     uri = Uri.fromFile(File(fin)), name = "short-${p.id}.mp4", vertical = true,
                                     durationSec = p.finalSec, transcript = p.narration,
-                                    presetTitle = p.title, presetDescription = p.description, presetTags = p.tags,
+                                    presetTitle = p.title, presetDescription = p.fullDescription(), presetTags = p.tags,
                                     presetScheduleAt = p.scheduledAt ?: suggestedMs
                                 )
                                 onUpload()

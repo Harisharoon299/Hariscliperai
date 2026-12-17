@@ -11,7 +11,7 @@ import java.net.URLEncoder
 
 private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
-/** Google Gemini with the user's own free key. Throws on any problem. */
+/** Google Gemini with the user's own free key. Retries when Google is busy and tries other models. */
 object GeminiClient {
     @Volatile private var failedModel: String? = null
     @Volatile private var replacement: String? = null
@@ -31,44 +31,66 @@ object GeminiClient {
         return JSONObject(text.substring(a, b + 1))
     }
 
-    /** Uses the configured model; if Google says it is retired, switches to the newest Flash model. */
-    fun generateJson(key: String, model: String, prompt: String): JSONObject {
-        val first = if (failedModel == model && replacement != null) replacement!! else model
-        try {
-            return call(key, first, prompt)
-        } catch (e: com.haris.clipai.net.HttpException) {
-            val msg = e.message ?: ""
-            val retired = e.code == 404 || msg.contains("no longer available", true) ||
-                msg.contains("not found", true) || msg.contains("not supported", true)
-            if (!retired) throw e
-            val next = pickModel(key) ?: throw e
-            if (next == first) throw e
-            failedModel = model
-            replacement = next
-            return call(key, next, prompt)
-        }
+    private fun isBusy(e: com.haris.clipai.net.HttpException): Boolean {
+        val m = (e.message ?: "").lowercase()
+        return e.code == 503 || e.code == 429 || e.code == 500 || m.contains("high demand") ||
+            m.contains("overloaded") || m.contains("try again later") || m.contains("unavailable")
     }
 
-    /** Asks Google which models this key can use and picks the newest plain "gemini-N-flash". */
-    private fun pickModel(key: String): String? {
+    private fun isRetired(e: com.haris.clipai.net.HttpException): Boolean {
+        val m = (e.message ?: "").lowercase()
+        return e.code == 404 || m.contains("no longer available") || m.contains("not found") || m.contains("not supported")
+    }
+
+    fun generateJson(key: String, model: String, prompt: String): JSONObject {
+        val first = if (failedModel == model && replacement != null) replacement!! else model
+        var current = first
+        var alternates: List<String>? = null
+        val tried = LinkedHashSet<String>()
+        var last: com.haris.clipai.net.HttpException? = null
+        while (tried.size < 4) {
+            tried.add(current)
+            for (retry in 0 until 3) {
+                try {
+                    val result = call(key, current, prompt)
+                    if (current != model) {
+                        failedModel = model
+                        replacement = current
+                    }
+                    return result
+                } catch (e: com.haris.clipai.net.HttpException) {
+                    last = e
+                    if (isRetired(e)) break
+                    if (isBusy(e)) {
+                        Thread.sleep(2500L * (retry + 1))
+                        continue
+                    }
+                    throw e
+                }
+            }
+            if (alternates == null) alternates = listModels(key)
+            val next = alternates.firstOrNull { it !in tried } ?: break
+            current = next
+        }
+        throw last ?: IOException("The AI is not available right now.")
+    }
+
+    /** Text models this key can use, newest plain "flash" first. */
+    private fun listModels(key: String): List<String> {
         val json = Http.getJson("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${enc(key)}")
-        val arr = json.optJSONArray("models") ?: return null
-        val plain = Regex("^gemini-(\\d+(?:\\.\\d+)?)-flash$")
-        val ok = ArrayList<Pair<Double, String>>()
-        val loose = ArrayList<String>()
+        val arr = json.optJSONArray("models") ?: return emptyList()
+        val found = ArrayList<Pair<Double, String>>()
         for (i in 0 until arr.length()) {
             val m = arr.getJSONObject(i)
             val name = m.optString("name").removePrefix("models/")
             val methods = m.optJSONArray("supportedGenerationMethods") ?: continue
-            val canGenerate = (0 until methods.length()).any { methods.getString(it) == "generateContent" }
-            if (!canGenerate) continue
-            val match = plain.find(name)
-            if (match != null) ok.add(match.groupValues[1].toDouble() to name)
-            else if (name.contains("flash") && listOf("image", "tts", "live", "audio", "embed").none { name.contains(it) }) {
-                loose.add(name)
-            }
+            val can = (0 until methods.length()).any { methods.getString(it) == "generateContent" }
+            if (!can || !name.startsWith("gemini") || !name.contains("flash")) continue
+            if (listOf("image", "tts", "live", "audio", "embed", "thinking", "robotics").any { name.contains(it) }) continue
+            val v = Regex("gemini-(\\d+(?:\\.\\d+)?)").find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+            found.add((v * 10 - if (name.contains("lite")) 0.5 else 0.0) to name)
         }
-        return ok.maxByOrNull { it.first }?.second ?: loose.firstOrNull()
+        return found.sortedByDescending { it.first }.map { it.second }
     }
 }
 
@@ -185,6 +207,47 @@ object PostingTime {
         }
         val best = weights.indices.maxByOrNull { weights[it] } ?: return null
         return if (weights[best] > 0) best else null
+    }
+}
+
+/**
+ * Free videos from Wikimedia Commons (no key needed). Only Public domain, CC0 and CC BY / CC BY-SA files are
+ * used (never NonCommercial or NoDerivatives), and a credit line is returned for each one.
+ */
+object CommonsClient {
+    data class Found(val url: String, val credit: String)
+
+    fun search(query: String): List<Found> {
+        val api = "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search" +
+            "&gsrnamespace=6&gsrlimit=20&gsrsearch=${enc("$query filetype:video")}" +
+            "&prop=imageinfo&iiprop=${enc("url|mime|size|extmetadata")}"
+        val text = Http.get(
+            api, mapOf("User-Agent" to "HarisClipAI/1.0 (https://github.com/Harisharoon299/Hariscliperai)")
+        )
+        val pages = JSONObject(text).optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
+        val out = ArrayList<Pair<Long, Found>>()
+        val keys = pages.keys()
+        while (keys.hasNext()) {
+            val page = pages.getJSONObject(keys.next())
+            val ii = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+            val mime = ii.optString("mime")
+            if (mime != "video/webm" && mime != "video/mp4") continue
+            val size = ii.optLong("size")
+            if (size < 300_000L || size > 28_000_000L) continue
+            val meta = ii.optJSONObject("extmetadata")
+            val license = meta?.optJSONObject("LicenseShortName")?.optString("value").orEmpty()
+            val lc = license.lowercase()
+            val free = lc.contains("public domain") || lc.contains("cc0") ||
+                (lc.startsWith("cc by") && !lc.contains("-nd") && !lc.contains("-nc") &&
+                    !lc.contains(" nd") && !lc.contains(" nc"))
+            if (!free) continue
+            val artist = meta?.optJSONObject("Artist")?.optString("value").orEmpty()
+                .replace(Regex("<[^>]*>"), "").trim().ifBlank { "Unknown author" }
+            val title = page.optString("title").removePrefix("File:")
+            val credit = "$title, $artist, $license, Wikimedia Commons " + ii.optString("descriptionurl")
+            out.add(size to Found(ii.optString("url"), credit.trim()))
+        }
+        return out.sortedByDescending { it.first }.map { it.second }
     }
 }
 

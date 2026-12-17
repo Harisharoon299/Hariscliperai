@@ -48,6 +48,7 @@ enum class VoiceEngine(val label: String) {
 }
 
 enum class FootageMode(val label: String) {
+    WEB("Free web videos"),
     AI_IMAGES("AI images"),
     STOCK("Stock footage"),
     OWN("My own media")
@@ -92,10 +93,16 @@ data class ShortProject(
     val finalSec: Long = 0L,
     val scheduledAt: Long? = null,
     val approved: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val credits: List<String> = emptyList()
 ) {
     fun statusOf(s: Stage): StageStatus = status[s] ?: StageStatus.PENDING
     val narration: String get() = scenes.joinToString(" ") { it.text }
+
+    /** Description plus the footage credits that Creative Commons licenses ask for. */
+    fun fullDescription(): String =
+        if (credits.isEmpty()) description
+        else description + "\n\nFootage credits:\n" + credits.joinToString("\n") { "- $it" }
     val wordCount: Int get() = narration.split(Regex("\\s+")).count { it.isNotBlank() }
 }
 
@@ -166,7 +173,7 @@ class ShortsStore(context: Context) {
             .put("status", status).put("errors", errors).put("voiceSpeed", p.voiceSpeed.toDouble())
             .put("editPath", p.editPath ?: JSONObject.NULL).put("finalPath", p.finalPath ?: JSONObject.NULL)
             .put("finalSec", p.finalSec).put("scheduledAt", p.scheduledAt ?: JSONObject.NULL)
-            .put("approved", p.approved).put("createdAt", p.createdAt)
+            .put("approved", p.approved).put("createdAt", p.createdAt).put("credits", JSONArray(p.credits))
     }
 
     private fun fromJson(o: JSONObject): ShortProject {
@@ -218,7 +225,8 @@ class ShortsStore(context: Context) {
             finalSec = o.optLong("finalSec"),
             scheduledAt = if (o.isNull("scheduledAt")) null else o.optLong("scheduledAt"),
             approved = o.optBoolean("approved"),
-            createdAt = o.optLong("createdAt", System.currentTimeMillis())
+            createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+            credits = (o.optJSONArray("credits") ?: JSONArray()).let { a -> (0 until a.length()).map { a.getString(it) } }
         )
     }
 }

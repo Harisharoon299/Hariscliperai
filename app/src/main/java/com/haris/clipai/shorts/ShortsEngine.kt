@@ -2,6 +2,14 @@ package com.haris.clipai.shorts
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
@@ -39,6 +47,7 @@ import com.haris.clipai.overlay.ItemOverlay
 import com.haris.clipai.overlay.OverlayItem
 import com.haris.clipai.overlay.OverlayKind
 import com.haris.clipai.overlay.OverlayRenderer
+import com.haris.clipai.studio.CommonsClient
 import com.haris.clipai.studio.GeminiClient
 import com.haris.clipai.studio.PexelsClient
 import com.haris.clipai.studio.PixabayClient
@@ -47,6 +56,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -184,46 +194,66 @@ class ShortsEngine(
         val cfg = integrations()
         report(p, Stage.SCRIPT, "Writing the script", null)
         val sceneCount = (p.targetSec / 9).coerceIn(3, 20)
-        val words = (p.targetSec * 2.2).toInt()
+        val words = (p.targetSec * 2.3).toInt()
         var note: String? = null
         if (cfg.geminiKey.isNotBlank()) {
             try {
-                val prompt = "You are a professional YouTube Shorts scriptwriter. Language: ${p.language.promptName}. " +
+                val basePrompt = "You are a professional YouTube Shorts scriptwriter. Language: ${p.language.promptName}. " +
                     "Category: ${p.category.ifBlank { "general" }}. Tone: ${p.tone.hint}. Topic: ${p.topic}. " +
-                    "The finished narration must last about ${p.targetSec} seconds: about $words words in total, " +
-                    "split into exactly $sceneCount scenes. Structure: 1) a powerful viral hook in the very first sentence, " +
+                    "The finished narration must last ${p.targetSec} seconds when read aloud: write AT LEAST $words words " +
+                    "in total, split into exactly $sceneCount scenes of about ${words / sceneCount} words each. " +
+                    "Structure: 1) a powerful viral hook in the very first sentence, " +
                     "2) the main story with interesting true facts, 3) emotional moments where they fit, " +
                     "4) a short call to action at the end. Only state facts you are sure are true; never invent quotes, " +
                     "statistics or religious rulings. Reply ONLY JSON: {\"title\": \"max 70 chars\", " +
                     "\"hook\": \"max 6 words for on-screen text\", \"description\": \"2 short lines then hashtags\", " +
                     "\"tags\": [\"10 to 15 lowercase tags\"], \"scenes\": [{\"text\": \"the spoken words of this scene\", " +
                     "\"visual\": \"3 to 6 English words describing one concrete picture\"}]}"
-                val j = withContext(Dispatchers.IO) { GeminiClient.generateJson(cfg.geminiKey, cfg.geminiModel, prompt) }
-                val sc = j.getJSONArray("scenes")
-                val scenes = (0 until sc.length()).map {
-                    val s = sc.getJSONObject(it)
-                    ShortScene(s.getString("text").trim(), s.optString("visual").ifBlank { p.topic })
-                }.filter { it.text.isNotEmpty() }
-                if (scenes.size >= 3) {
-                    val tagArr = j.optJSONArray("tags")
-                    val tags = if (tagArr == null) emptyList() else (0 until tagArr.length()).map {
-                        tagArr.getString(it).trim().removePrefix("#")
+                var prompt = basePrompt
+                var best: org.json.JSONObject? = null
+                var bestScenes: List<ShortScene> = emptyList()
+                var bestWords = 0
+                for (attempt in 0 until 3) {
+                    val j = withContext(Dispatchers.IO) { GeminiClient.generateJson(cfg.geminiKey, cfg.geminiModel, prompt) }
+                    val sc = j.getJSONArray("scenes")
+                    val scenes = (0 until sc.length()).map {
+                        val s = sc.getJSONObject(it)
+                        ShortScene(s.getString("text").trim(), s.optString("visual").ifBlank { p.topic })
+                    }.filter { it.text.isNotEmpty() }
+                    val w = scenes.sumOf { sc2 -> sc2.text.split(Regex("\\s+")).count { it.isNotBlank() } }
+                    if (scenes.size >= 3 && w > bestWords) {
+                        best = j
+                        bestScenes = scenes
+                        bestWords = w
                     }
-                    return p.copy(
-                        title = j.optString("title").ifBlank { p.topic }.take(95),
-                        hook = j.optString("hook").ifBlank { p.topic.take(30) },
-                        description = j.optString("description"),
-                        tags = tags,
-                        scenes = scenes,
-                        scriptApproved = false,
-                        errors = p.errors - Stage.SCRIPT
-                    )
+                    if (scenes.size >= 3 && w >= (words * 0.85).toInt()) break
+                    prompt = basePrompt + " IMPORTANT: your previous answer had only $w words. It MUST have at least $words " +
+                        "words and $sceneCount scenes. Write more story, facts and detail in every scene."
                 }
-                note = "The AI answer had too few scenes; a simple template was used."
+                val j = best ?: throw IOException("The AI answer was incomplete.")
+                val tagArr = j.optJSONArray("tags")
+                val tags = if (tagArr == null) emptyList() else (0 until tagArr.length()).map {
+                    tagArr.getString(it).trim().removePrefix("#")
+                }
+                val short = bestWords < (words * 0.7).toInt()
+                return p.copy(
+                    title = j.optString("title").ifBlank { p.topic }.take(95),
+                    hook = j.optString("hook").ifBlank { p.topic.take(30) },
+                    description = j.optString("description"),
+                    tags = tags,
+                    scenes = bestScenes,
+                    scriptApproved = false,
+                    errors = if (short) p.errors + (Stage.SCRIPT to
+                        "The script has $bestWords words, shorter than the $words needed for ${p.targetSec}s. " +
+                        "Press Regenerate, or edit the script to make it longer.") else p.errors - Stage.SCRIPT
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                note = "AI script failed (${e.message ?: "error"}); a simple template was used."
+                throw IOException(
+                    "The AI could not write the script right now (${e.message ?: "error"}). " +
+                        "Press Regenerate in a minute."
+                )
             }
         } else {
             note = "No Gemini key: a simple template was used. Add a free key in Settings for real AI scripts."
@@ -276,9 +306,18 @@ class ShortsEngine(
         return ((words / 2.2) * 1000).toLong().coerceAtLeast(2500L)
     }
 
+    private class WebClip(val file: File, val durMs: Long)
+
+    private class WebContext {
+        val pool = ArrayList<WebClip>()
+        val usedUrls = HashSet<String>()
+        val credits = LinkedHashSet<String>()
+    }
+
     private suspend fun doFootage(p: ShortProject): ShortProject {
         val dir = store.dirFor(p.id)
         val cfg = integrations()
+        val ctx = WebContext()
         val out = ArrayList<ShortScene>()
         for ((i, sc) in p.scenes.withIndex()) {
             report(p, Stage.FOOTAGE, "Scene ${i + 1} of ${p.scenes.size}", i.toFloat() / p.scenes.size)
@@ -287,14 +326,19 @@ class ShortsEngine(
                 continue
             }
             val est = estimateMs(sc.text)
-            val media = fetchMedia(p, sc, i, est, dir, cfg)
+            val media = fetchMedia(p, sc, i, est, dir, cfg, ctx)
                 ?: throw IOException(
-                    "Could not get footage for scene ${i + 1}. Check your internet and keys, or pick \"My own media\" " +
-                        "and import a video first."
+                    "Could not get footage for scene ${i + 1}. Pick \"My own media\" and import a video first, " +
+                        "or choose another footage option."
                 )
             out.add(sc.copy(media = media, voice = null, durMs = 0L))
         }
-        return p.copy(scenes = out)
+        return p.copy(scenes = out, credits = ctx.credits.toList())
+    }
+
+    private fun cleanQuery(text: String, fallback: String): String {
+        val words = text.replace(Regex("[^\\p{L}\\p{N}\\s]"), " ").split(Regex("\\s+")).filter { it.isNotBlank() }
+        return words.take(5).joinToString(" ").ifBlank { fallback }
     }
 
     private suspend fun fetchMedia(
@@ -303,22 +347,72 @@ class ShortsEngine(
         i: Int,
         estMs: Long,
         dir: File,
-        cfg: Integrations
+        cfg: Integrations,
+        ctx: WebContext
     ): SceneMedia? {
+        val query = cleanQuery(sc.visual, p.category.ifBlank { "nature" })
         val order = when (p.footage) {
-            FootageMode.AI_IMAGES -> listOf("ai", "stock", "library")
-            FootageMode.STOCK -> listOf("stock", "ai", "library")
+            FootageMode.WEB -> listOf("stock", "web", "ai", "card")
+            FootageMode.AI_IMAGES -> listOf("ai", "stock", "library", "card")
+            FootageMode.STOCK -> listOf("stock", "web", "ai", "library", "card")
             FootageMode.OWN -> listOf("library")
         }
         for (src in order) {
             val m = when (src) {
-                "ai" -> aiImage(sc.visual, p.tone, i, dir)
-                "stock" -> stockVideo(sc.visual, estMs, i, dir, cfg)
-                else -> libraryVideo(estMs)
+                "ai" -> aiImage(query, p.tone, i, dir)
+                "stock" -> stockVideo(query, estMs, i, dir, cfg)
+                "web" -> webVideo(query, estMs, dir, ctx)
+                "library" -> libraryVideo(estMs)
+                else -> localCard(query, i, dir)
             }
             if (m != null) return m
         }
         return null
+    }
+
+    /** Finds a free-to-use video on Wikimedia Commons, downloads it and cuts a piece for this scene. */
+    private suspend fun webVideo(query: String, estMs: Long, dir: File, ctx: WebContext): SceneMedia? {
+        val need = (estMs * 1.5).toLong() + 2000L
+        fun pick(c: WebClip): SceneMedia {
+            val maxStart = (c.durMs - need).coerceAtLeast(0L)
+            return SceneMedia(MediaKind.VIDEO, Uri.fromFile(c.file).toString(), if (maxStart > 0) Random.nextLong(maxStart) else 0L)
+        }
+        try {
+            if (ctx.pool.size < 4) {
+                val queries = listOf(query, query.split(" ").take(2).joinToString(" "), "nature landscape")
+                    .filter { it.isNotBlank() }.distinct()
+                for (q in queries) {
+                    val found = withContext(Dispatchers.IO) { CommonsClient.search(q) }
+                        .filter { it.url !in ctx.usedUrls }
+                    for (c in found.take(3)) {
+                        ctx.usedUrls.add(c.url)
+                        val ext = c.url.substringAfterLast('.', "webm").take(4)
+                        val f = File(dir, "web_${ctx.pool.size}_${System.currentTimeMillis() % 100000}.$ext")
+                        try {
+                            withContext(Dispatchers.IO) { downloadFile(c.url, f, 60_000) { isActive } }
+                            val d = withContext(Dispatchers.IO) { videoDurationMs(Uri.fromFile(f).toString()) }
+                            if (d >= need) {
+                                val clip = WebClip(f, d)
+                                ctx.pool.add(clip)
+                                ctx.credits.add(c.credit)
+                                return pick(clip)
+                            }
+                            f.delete()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            f.delete()
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // fall through to clips already downloaded
+        }
+        val usable = ctx.pool.filter { it.durMs >= need }
+        return if (usable.isNotEmpty()) pick(usable.random()) else null
     }
 
     private suspend fun aiImage(visual: String, tone: Tone, i: Int, dir: File): SceneMedia? {
@@ -327,9 +421,9 @@ class ShortsEngine(
         } else ""
         val prompt = "$visual, cinematic lighting, highly detailed, vertical composition$safe"
         val url = "https://image.pollinations.ai/prompt/" + URLEncoder.encode(prompt, "UTF-8") +
-            "?width=1080&height=1920&nologo=true&seed=" + Random.nextInt(1_000_000)
+            "?width=720&height=1280&nologo=true&seed=" + Random.nextInt(1_000_000)
         val f = File(dir, "img_$i.jpg")
-        for (attempt in 0 until 2) {
+        for (attempt in 0 until 3) {
             try {
                 withContext(Dispatchers.IO) { downloadFile(url, f, 90_000) { isActive } }
                 val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -338,8 +432,9 @@ class ShortsEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // try again, then fall back to another source
+                // the free service is sometimes busy: wait and try again
             }
+            delay(3000L * (attempt + 1))
         }
         return null
     }
@@ -348,9 +443,15 @@ class ShortsEngine(
         if (cfg.pexelsKey.isBlank() && cfg.pixabayKey.isBlank()) return null
         try {
             val need = ((estMs * 1.4 + 2000) / 1000).toInt()
+            val queries = listOf(visual, visual.split(" ").take(2).joinToString(" "), "nature landscape")
+                .filter { it.isNotBlank() }.distinct()
             val clips = withContext(Dispatchers.IO) {
-                var found = if (cfg.pexelsKey.isNotBlank()) PexelsClient.search(cfg.pexelsKey, visual, need) else emptyList()
-                if (found.isEmpty() && cfg.pixabayKey.isNotBlank()) found = PixabayClient.search(cfg.pixabayKey, visual, need)
+                var found: List<PexelsClient.Clip> = emptyList()
+                for (q in queries) {
+                    if (cfg.pexelsKey.isNotBlank()) found = PexelsClient.search(cfg.pexelsKey, q, need)
+                    if (found.isEmpty() && cfg.pixabayKey.isNotBlank()) found = PixabayClient.search(cfg.pixabayKey, q, need)
+                    if (found.isNotEmpty()) break
+                }
                 found
             }
             val clip = clips.firstOrNull() ?: return null
@@ -361,6 +462,44 @@ class ShortsEngine(
             throw e
         } catch (e: Exception) {
             return null
+        }
+    }
+
+    /** Last resort that needs no internet: a coloured card with the scene's idea written on it. */
+    private fun localCard(text: String, i: Int, dir: File): SceneMedia? {
+        return try {
+            val w = 1080
+            val h = 1920
+            val pairs = listOf(
+                0xFF0F2027.toInt() to 0xFF2C5364.toInt(), 0xFF141E30.toInt() to 0xFF243B55.toInt(),
+                0xFF200122.toInt() to 0xFF6F0000.toInt(), 0xFF0B3D2E.toInt() to 0xFF1D976C.toInt(),
+                0xFF1A1A2E.toInt() to 0xFF533483.toInt()
+            )
+            val (top, bottom) = pairs[i % pairs.size]
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val bg = Paint().apply { shader = LinearGradient(0f, 0f, 0f, h.toFloat(), top, bottom, Shader.TileMode.CLAMP) }
+            c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bg)
+            val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x2239FF14 }
+            c.drawCircle(w * 0.2f, h * 0.25f, 320f, glow)
+            c.drawCircle(w * 0.85f, h * 0.7f, 420f, glow)
+            val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 92f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setShadowLayer(8f, 0f, 4f, Color.BLACK)
+            }
+            val layout = StaticLayout.Builder.obtain(text, 0, text.length, tp, w - 200)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+            c.save()
+            c.translate(100f, (h - layout.height) / 2f)
+            layout.draw(c)
+            c.restore()
+            val f = File(dir, "card_$i.jpg")
+            f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            SceneMedia(MediaKind.IMAGE, f.absolutePath)
+        } catch (e: Exception) {
+            null
         }
     }
 
@@ -422,7 +561,12 @@ class ShortsEngine(
             if (total > 180_000L) {
                 throw IOException("The narration is ${total / 1000}s. YouTube Shorts allow at most 3 minutes: shorten the script.")
             }
-            return p.copy(scenes = scenes)
+            val target = p.targetSec * 1000L
+            val warn = if (total < target * 0.75) {
+                "The voiceover is ${total / 1000}s, shorter than your ${p.targetSec}s target. " +
+                    "Edit the script to make it longer, then regenerate the voice."
+            } else null
+            return p.copy(scenes = scenes, errors = if (warn != null) p.errors + (Stage.VOICE to warn) else p.errors - Stage.VOICE)
         } finally {
             synth.close()
         }
@@ -476,10 +620,29 @@ class ShortsEngine(
             val dur = s.durMs
             val effects = mutableListOf<Effect>()
             effects += Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+            val variant = idx % 4
             effects += MatrixTransformation { tUs ->
                 val prog = (tUs / 1000f / dur).coerceIn(0f, 1f)
-                val z = 1f + 0.10f * prog
-                Matrix().apply { setScale(z, z) }
+                val m = Matrix()
+                when (variant) {
+                    0 -> {
+                        val z = 1f + 0.12f * prog
+                        m.setScale(z, z)
+                    }
+                    1 -> {
+                        val z = 1.12f - 0.12f * prog
+                        m.setScale(z, z)
+                    }
+                    2 -> {
+                        m.setScale(1.12f, 1.12f)
+                        m.postTranslate(-0.10f + 0.20f * prog, 0f)
+                    }
+                    else -> {
+                        m.setScale(1.12f, 1.12f)
+                        m.postTranslate(0.10f - 0.20f * prog, 0f)
+                    }
+                }
+                m
             }
             val overlays = mutableListOf<TextureOverlay>(FadeOverlay(black, blank, dur))
             if (idx == 0 && p.hook.isNotBlank()) overlays.add(hookOverlay)
