@@ -44,12 +44,19 @@ object GeminiTts {
             } catch (e: HttpException) {
                 last = e
                 val m = (e.message ?: "").lowercase()
+                if (e.code == 429) {
+                    Thread.sleep(15_000L)
+                    continue
+                }
                 if (e.code == 503 || m.contains("high demand") || m.contains("overloaded") || m.contains("try again")) {
                     Thread.sleep(3000L * (attempt + 1))
                     continue
                 }
                 throw e
             }
+        }
+        if ((last as? HttpException)?.code == 429) {
+            throw IOException("Gemini voice limit reached for now (free quota). Wait a little, or use ElevenLabs / Phone voice.")
         }
         throw last ?: IOException("Gemini voice is busy. Try again in a minute.")
     }
@@ -60,9 +67,6 @@ object GeminiTts {
             return call(key, m, voice, prompt)
         } catch (e: HttpException) {
             val msg = e.message ?: ""
-            if (e.code == 429) {
-                throw IOException("Gemini voice limit reached for now (free quota). Wait a little, or use ElevenLabs / Phone voice.")
-            }
             val retired = e.code == 404 || msg.contains("no longer", true) ||
                 msg.contains("not found", true) || msg.contains("not supported", true)
             if (!retired) throw e
@@ -233,20 +237,24 @@ class VoiceSynth(private val app: Application) {
         when (p.engine) {
             VoiceEngine.GEMINI -> {
                 if (cfg.geminiKey.isBlank()) throw IOException("Add your free Gemini key in Settings to use Gemini voices.")
-                report("Recording the narration", null)
-                val joined = texts.joinToString("\n\n")
-                val prompt = "Say ${pace(p.voiceSpeed)} in ${p.voiceType.style}, with a ${accent(p.language)} accent and " +
-                    "natural pauses between paragraphs:\n\n$joined"
-                val (pcm, rate) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    GeminiTts.synth(cfg.geminiKey, p.voiceType.geminiVoice, prompt)
+                val files = ArrayList<File>()
+                val groups = texts.indices.chunked(5)
+                for ((gi, group) in groups.withIndex()) {
+                    report("Recording the narration (${gi + 1} of ${groups.size})", gi.toFloat() / groups.size)
+                    val joined = group.joinToString("\n\n") { texts[it] }
+                    val prompt = "Say ${pace(p.voiceSpeed)} in ${p.voiceType.style}, with a ${accent(p.language)} accent and " +
+                        "natural pauses between paragraphs:\n\n$joined"
+                    val (pcm, rate) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        GeminiTts.synth(cfg.geminiKey, p.voiceType.geminiVoice, prompt)
+                    }
+                    val parts = Wav.splitAtPauses(pcm, rate, group.map { texts[it].length.coerceAtLeast(1) })
+                    group.forEachIndexed { k, sceneIdx ->
+                        val f = File(dir, "voice_$sceneIdx.wav")
+                        Wav.write(f, parts[k], rate)
+                        files.add(f)
+                    }
                 }
-                val weights = texts.map { it.length.coerceAtLeast(1) }
-                val parts = Wav.splitAtPauses(pcm, rate, weights)
-                return parts.mapIndexed { i, bytes ->
-                    val f = File(dir, "voice_$i.wav")
-                    Wav.write(f, bytes, rate)
-                    f
-                }
+                return files
             }
             VoiceEngine.ELEVEN -> {
                 if (cfg.elevenKey.isBlank()) throw IOException("Add your ElevenLabs key in Settings to use ElevenLabs voices.")

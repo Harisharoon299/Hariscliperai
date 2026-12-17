@@ -22,7 +22,7 @@ object GeminiClient {
             JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt))))
         ).toString()
         val url = "https://generativelanguage.googleapis.com/v1beta/models/${enc(model)}:generateContent?key=${enc(key)}"
-        val resp = Http.post(url, body, "application/json", timeoutMs = 90_000)
+        val resp = Http.post(url, body, "application/json", timeoutMs = 150_000)
         val text = JSONObject(resp).getJSONArray("candidates").getJSONObject(0)
             .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
         val a = text.indexOf('{')
@@ -48,6 +48,7 @@ object GeminiClient {
         var alternates: List<String>? = null
         val tried = LinkedHashSet<String>()
         var last: com.haris.clipai.net.HttpException? = null
+        var lastIo: IOException? = null
         while (tried.size < 4) {
             tried.add(current)
             for (retry in 0 until 3) {
@@ -66,13 +67,17 @@ object GeminiClient {
                         continue
                     }
                     throw e
+                }  catch (e: java.net.SocketTimeoutException) {
+                    lastIo = e
+                    Thread.sleep(2000L)
+                    continue
                 }
             }
             if (alternates == null) alternates = listModels(key)
             val next = alternates.firstOrNull { it !in tried } ?: break
             current = next
         }
-        throw last ?: IOException("The AI is not available right now.")
+        throw last ?: lastIo ?: IOException("The AI is not available right now.")
     }
 
     /** Text models this key can use, newest plain "flash" first. */

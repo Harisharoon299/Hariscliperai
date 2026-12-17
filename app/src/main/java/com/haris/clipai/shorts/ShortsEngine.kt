@@ -190,6 +190,110 @@ class ShortsEngine(
 
     // ------------------------------------------------------------------ 1. script
 
+    private fun header(p: ShortProject) =
+        "You are a professional YouTube Shorts scriptwriter. Language: ${p.language.promptName}. " +
+            "Category: ${p.category.ifBlank { "general" }}. Tone: ${p.tone.hint}. Topic: ${p.topic}."
+
+    private suspend fun gem(cfg: Integrations, prompt: String): org.json.JSONObject =
+        withContext(Dispatchers.IO) { GeminiClient.generateJson(cfg.geminiKey, cfg.geminiModel, prompt) }
+
+    private fun countWords(t: String) = t.split(Regex("\\s+")).count { it.isNotBlank() }
+
+    /** Up to 60 seconds: one request, retried until it is long enough. */
+    private suspend fun aiScriptShort(
+        p: ShortProject,
+        cfg: Integrations,
+        sceneCount: Int,
+        words: Int
+    ): Pair<org.json.JSONObject, List<ShortScene>> {
+        val basePrompt = header(p) +
+            " The finished narration must last ${p.targetSec} seconds when read aloud: write AT LEAST $words words " +
+            "in total, split into exactly $sceneCount scenes of about ${words / sceneCount} words each. " +
+            "Structure: 1) a powerful viral hook in the very first sentence, 2) the main story with interesting true facts, " +
+            "3) emotional moments where they fit, 4) a short call to action at the end. Only state facts you are sure are " +
+            "true; never invent quotes, statistics or religious rulings. Reply ONLY JSON: {\"title\": \"max 70 chars\", " +
+            "\"hook\": \"max 6 words for on-screen text\", \"description\": \"2 short lines then hashtags\", " +
+            "\"tags\": [\"10 to 15 lowercase tags\"], \"scenes\": [{\"text\": \"the spoken words of this scene\", " +
+            "\"visual\": \"3 to 6 English words describing one concrete picture\"}]}"
+        var prompt = basePrompt
+        var best: org.json.JSONObject? = null
+        var bestScenes: List<ShortScene> = emptyList()
+        var bestWords = 0
+        for (attempt in 0 until 3) {
+            report(p, Stage.SCRIPT, "Writing the script", attempt / 3f)
+            val j = gem(cfg, prompt)
+            val sc = j.getJSONArray("scenes")
+            val scenes = (0 until sc.length()).map {
+                val o = sc.getJSONObject(it)
+                ShortScene(o.getString("text").trim(), o.optString("visual").ifBlank { p.topic })
+            }.filter { it.text.isNotEmpty() }
+            val w = scenes.sumOf { countWords(it.text) }
+            if (scenes.size >= 3 && w > bestWords) {
+                best = j
+                bestScenes = scenes
+                bestWords = w
+            }
+            if (scenes.size >= 3 && w >= (words * 0.85).toInt()) break
+            prompt = basePrompt + " IMPORTANT: your previous answer had only $w words. It MUST have at least $words " +
+                "words and $sceneCount scenes. Write more story, facts and detail in every scene."
+        }
+        return (best ?: throw IOException("The AI answer was incomplete.")) to bestScenes
+    }
+
+    /** Over 60 seconds: first a plan, then the narration in batches of five scenes (fast, reliable, long enough). */
+    private suspend fun aiScriptLong(
+        p: ShortProject,
+        cfg: Integrations,
+        sceneCount: Int,
+        words: Int
+    ): Pair<org.json.JSONObject, List<ShortScene>> {
+        val per = (words / sceneCount).coerceAtLeast(20)
+        report(p, Stage.SCRIPT, "Planning the story", 0f)
+        val outline = gem(
+            cfg,
+            header(p) + " Plan a ${p.targetSec}-second video with exactly $sceneCount scenes. Beat 1 is the viral hook " +
+                "and the last beat is a short call to action. Only true facts; never invent quotes, statistics or religious " +
+                "rulings. Reply ONLY JSON: {\"title\": \"max 70 chars\", \"hook\": \"max 6 words for on-screen text\", " +
+                "\"description\": \"2 short lines then hashtags\", \"tags\": [\"10 to 15 lowercase tags\"], " +
+                "\"beats\": [{\"point\": \"one English sentence: what this scene covers\", " +
+                "\"visual\": \"3 to 6 English words describing one concrete picture\"}]}"
+        )
+        val arr = outline.getJSONArray("beats")
+        val points = (0 until arr.length()).map {
+            val b = arr.getJSONObject(it)
+            b.optString("point") to b.optString("visual").ifBlank { p.topic }
+        }.filter { it.first.isNotBlank() }
+        if (points.size < 3) throw IOException("The AI outline was incomplete.")
+        val outlineText = points.mapIndexed { i, pt -> "${i + 1}. ${pt.first}" }.joinToString("\n")
+        val scenes = ArrayList<ShortScene>()
+        var idx = 0
+        var prevEnd = ""
+        while (idx < points.size) {
+            val end = minOf(idx + 5, points.size)
+            report(p, Stage.SCRIPT, "Writing scenes ${idx + 1} to $end of ${points.size}", idx.toFloat() / points.size)
+            val prompt = header(p) + " This is a ${p.targetSec}-second Short. Full outline:\n$outlineText\n" +
+                "Now write the spoken narration for scenes ${idx + 1} to $end. Write about $per words for EACH scene, " +
+                "in the same language, flowing naturally" +
+                (if (prevEnd.isNotEmpty()) " after this previous sentence: \"$prevEnd\"" else "") + ". " +
+                "Only true facts; never invent quotes, statistics or religious rulings. " +
+                "Reply ONLY JSON: {\"scenes\": [{\"text\": \"the spoken words\"}]} with exactly ${end - idx} items."
+            var texts: List<String> = emptyList()
+            for (tryNo in 0 until 2) {
+                val j = gem(cfg, prompt)
+                val a2 = j.optJSONArray("scenes")
+                texts = if (a2 == null) emptyList() else (0 until a2.length()).map {
+                    a2.getJSONObject(it).optString("text").trim()
+                }.filter { it.isNotEmpty() }
+                if (texts.size == end - idx) break
+            }
+            if (texts.size != end - idx) throw IOException("The AI returned the wrong number of scenes.")
+            texts.forEachIndexed { k, t -> scenes.add(ShortScene(t, points[idx + k].second)) }
+            prevEnd = texts.last().takeLast(160)
+            idx = end
+        }
+        return outline to scenes
+    }
+
     private suspend fun doScript(p: ShortProject): ShortProject {
         val cfg = integrations()
         report(p, Stage.SCRIPT, "Writing the script", null)
@@ -198,53 +302,23 @@ class ShortsEngine(
         var note: String? = null
         if (cfg.geminiKey.isNotBlank()) {
             try {
-                val basePrompt = "You are a professional YouTube Shorts scriptwriter. Language: ${p.language.promptName}. " +
-                    "Category: ${p.category.ifBlank { "general" }}. Tone: ${p.tone.hint}. Topic: ${p.topic}. " +
-                    "The finished narration must last ${p.targetSec} seconds when read aloud: write AT LEAST $words words " +
-                    "in total, split into exactly $sceneCount scenes of about ${words / sceneCount} words each. " +
-                    "Structure: 1) a powerful viral hook in the very first sentence, " +
-                    "2) the main story with interesting true facts, 3) emotional moments where they fit, " +
-                    "4) a short call to action at the end. Only state facts you are sure are true; never invent quotes, " +
-                    "statistics or religious rulings. Reply ONLY JSON: {\"title\": \"max 70 chars\", " +
-                    "\"hook\": \"max 6 words for on-screen text\", \"description\": \"2 short lines then hashtags\", " +
-                    "\"tags\": [\"10 to 15 lowercase tags\"], \"scenes\": [{\"text\": \"the spoken words of this scene\", " +
-                    "\"visual\": \"3 to 6 English words describing one concrete picture\"}]}"
-                var prompt = basePrompt
-                var best: org.json.JSONObject? = null
-                var bestScenes: List<ShortScene> = emptyList()
-                var bestWords = 0
-                for (attempt in 0 until 3) {
-                    val j = withContext(Dispatchers.IO) { GeminiClient.generateJson(cfg.geminiKey, cfg.geminiModel, prompt) }
-                    val sc = j.getJSONArray("scenes")
-                    val scenes = (0 until sc.length()).map {
-                        val s = sc.getJSONObject(it)
-                        ShortScene(s.getString("text").trim(), s.optString("visual").ifBlank { p.topic })
-                    }.filter { it.text.isNotEmpty() }
-                    val w = scenes.sumOf { sc2 -> sc2.text.split(Regex("\\s+")).count { it.isNotBlank() } }
-                    if (scenes.size >= 3 && w > bestWords) {
-                        best = j
-                        bestScenes = scenes
-                        bestWords = w
-                    }
-                    if (scenes.size >= 3 && w >= (words * 0.85).toInt()) break
-                    prompt = basePrompt + " IMPORTANT: your previous answer had only $w words. It MUST have at least $words " +
-                        "words and $sceneCount scenes. Write more story, facts and detail in every scene."
-                }
-                val j = best ?: throw IOException("The AI answer was incomplete.")
+                val (j, scenes) = if (p.targetSec > 60) aiScriptLong(p, cfg, sceneCount, words)
+                else aiScriptShort(p, cfg, sceneCount, words)
                 val tagArr = j.optJSONArray("tags")
                 val tags = if (tagArr == null) emptyList() else (0 until tagArr.length()).map {
                     tagArr.getString(it).trim().removePrefix("#")
                 }
-                val short = bestWords < (words * 0.7).toInt()
+                val total = scenes.sumOf { countWords(it.text) }
+                val short = total < (words * 0.7).toInt()
                 return p.copy(
                     title = j.optString("title").ifBlank { p.topic }.take(95),
                     hook = j.optString("hook").ifBlank { p.topic.take(30) },
                     description = j.optString("description"),
                     tags = tags,
-                    scenes = bestScenes,
+                    scenes = scenes,
                     scriptApproved = false,
                     errors = if (short) p.errors + (Stage.SCRIPT to
-                        "The script has $bestWords words, shorter than the $words needed for ${p.targetSec}s. " +
+                        "The script has $total words, shorter than the $words needed for ${p.targetSec}s. " +
                         "Press Regenerate, or edit the script to make it longer.") else p.errors - Stage.SCRIPT
                 )
             } catch (e: CancellationException) {
