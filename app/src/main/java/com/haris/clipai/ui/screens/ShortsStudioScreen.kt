@@ -69,6 +69,7 @@ import com.haris.clipai.shorts.Tone
 import com.haris.clipai.shorts.VoiceEngine
 import com.haris.clipai.shorts.VoiceType
 import com.haris.clipai.shorts.resetFrom
+import com.haris.clipai.studio.AiWriter
 import com.haris.clipai.studio.StudioLang
 import com.haris.clipai.ui.AppViewModel
 import com.haris.clipai.ui.components.AppCard
@@ -238,10 +239,10 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                 LabelText("Voice")
                 ChipLine { VoiceType.values().forEach { v -> Pick(v.label, voiceType == v) { voiceType = v } } }
                 formNote?.let { Text(it, color = Danger, style = MaterialTheme.typography.bodyMedium) }
-                if (cfg.geminiKey.isBlank()) {
+                if (!AiWriter.available(cfg)) {
                     Text(
-                        "No Gemini key: the script will be a simple template and the voice the phone's own. " +
-                            "A free Gemini key gives real AI scripts and natural voices.",
+                        "No AI key: the script would be a simple template. Add a free Groq key (fastest) or a Gemini " +
+                            "key in Settings for real AI scripts.",
                         color = Danger, style = MaterialTheme.typography.labelMedium
                     )
                     TextButton(onClick = onSettings) { Text("Open Settings (keys)", color = Neon) }
@@ -429,7 +430,7 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                     Spacer(Modifier.height(6.dp))
                     val ready = p.scenes.isNotEmpty() && p.scenes.all { it.media != null && it.voice != null }
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { previewPath = p.editPath }, enabled = p.editPath != null) {
+                        OutlinedButton(onClick = { previewPath = p.editPath ?: p.finalPath }, enabled = (p.editPath ?: p.finalPath) != null) {
                             Text("Preview edit", color = Neon)
                         }
                         NeonButton(
@@ -465,7 +466,7 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                     Spacer(Modifier.height(6.dp))
                     NeonButton(
                         if (p.statusOf(Stage.SUBTITLES) == StageStatus.DONE) "Redo subtitles" else "Add subtitles",
-                        Modifier.fillMaxWidth(), enabled = p.editPath != null && !busy
+                        Modifier.fillMaxWidth(), enabled = (p.editPath != null || p.statusOf(Stage.EDIT) == StageStatus.DONE) && !busy
                     ) { vm.shortsEngine.runStage(p, Stage.SUBTITLES) }
                 }
             }

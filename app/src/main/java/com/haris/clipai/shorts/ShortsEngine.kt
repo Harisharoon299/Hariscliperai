@@ -48,7 +48,7 @@ import com.haris.clipai.overlay.OverlayItem
 import com.haris.clipai.overlay.OverlayKind
 import com.haris.clipai.overlay.OverlayRenderer
 import com.haris.clipai.studio.CommonsClient
-import com.haris.clipai.studio.GeminiClient
+import com.haris.clipai.studio.AiWriter
 import com.haris.clipai.studio.PexelsClient
 import com.haris.clipai.studio.PixabayClient
 import com.haris.clipai.studio.StudioLang
@@ -56,6 +56,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -140,8 +145,10 @@ class ShortsEngine(
         if (_state.value is RunState.Running) return
         job = scope.launch {
             var p = start
+            val fast = stages.contains(Stage.EDIT) && stages.contains(Stage.SUBTITLES)
             try {
                 for (st in stages) {
+                    if (fast && st == Stage.SUBTITLES) continue
                     p = p.copy(status = p.status + (st to StageStatus.PROCESSING), errors = p.errors - st)
                     onUpdate(p)
                     try {
@@ -149,10 +156,15 @@ class ShortsEngine(
                             Stage.SCRIPT -> doScript(p)
                             Stage.FOOTAGE -> doFootage(p)
                             Stage.VOICE -> doVoice(p)
-                            Stage.EDIT -> doEdit(p)
+                            Stage.EDIT -> doEdit(p, fast)
                             Stage.SUBTITLES -> doSubs(p)
                         }
-                        p = markDone(p, st)
+                        p = if (fast && st == Stage.EDIT) {
+                            val r = p
+                            var q = markDone(r, Stage.EDIT)
+                            q = q.copy(finalPath = r.finalPath, finalSec = r.finalSec, editPath = null)
+                            markDone(q, Stage.SUBTITLES)
+                        } else markDone(p, st)
                         onUpdate(p)
                     } catch (e: CancellationException) {
                         throw e
@@ -195,7 +207,7 @@ class ShortsEngine(
             "Category: ${p.category.ifBlank { "general" }}. Tone: ${p.tone.hint}. Topic: ${p.topic}."
 
     private suspend fun gem(cfg: Integrations, prompt: String): org.json.JSONObject =
-        withContext(Dispatchers.IO) { GeminiClient.generateJson(cfg.geminiKey, cfg.geminiModel, prompt) }
+        withContext(Dispatchers.IO) { AiWriter.generateJson(cfg, prompt) }
 
     private fun countWords(t: String) = t.split(Regex("\\s+")).count { it.isNotBlank() }
 
@@ -300,7 +312,7 @@ class ShortsEngine(
         val sceneCount = (p.targetSec / 9).coerceIn(3, 20)
         val words = (p.targetSec * 2.3).toInt()
         var note: String? = null
-        if (cfg.geminiKey.isNotBlank()) {
+        if (AiWriter.available(cfg)) {
             try {
                 val (j, scenes) = if (p.targetSec > 60) aiScriptLong(p, cfg, sceneCount, words)
                 else aiScriptShort(p, cfg, sceneCount, words)
@@ -330,7 +342,7 @@ class ShortsEngine(
                 )
             }
         } else {
-            note = "No Gemini key: a simple template was used. Add a free key in Settings for real AI scripts."
+            note = "No AI key: a simple template was used. Add a free Groq key (fast) or a Gemini key in Settings."
         }
         val t = templateProject(p)
         return t.copy(errors = if (note != null) t.errors + (Stage.SCRIPT to note) else t.errors)
@@ -392,20 +404,26 @@ class ShortsEngine(
         val dir = store.dirFor(p.id)
         val cfg = integrations()
         val ctx = WebContext()
-        val out = ArrayList<ShortScene>()
-        for ((i, sc) in p.scenes.withIndex()) {
-            report(p, Stage.FOOTAGE, "Scene ${i + 1} of ${p.scenes.size}", i.toFloat() / p.scenes.size)
-            if (sc.locked && sc.media != null) {
-                out.add(sc)
-                continue
-            }
-            val est = estimateMs(sc.text)
-            val media = fetchMedia(p, sc, i, est, dir, cfg, ctx)
-                ?: throw IOException(
-                    "Could not get footage for scene ${i + 1}. Pick \"My own media\" and import a video first, " +
-                        "or choose another footage option."
-                )
-            out.add(sc.copy(media = media, voice = null, durMs = 0L))
+        val sem = Semaphore(3)
+        val n = p.scenes.size
+        var ready = 0
+        val out: List<ShortScene> = coroutineScope {
+            p.scenes.mapIndexed { i, sc ->
+                async {
+                    if (sc.locked && sc.media != null) {
+                        sc
+                    } else {
+                        val media = sem.withPermit { fetchMedia(p, sc, i, estimateMs(sc.text), dir, cfg, ctx) }
+                            ?: throw IOException(
+                                "Could not get footage for scene ${i + 1}. Pick \"My own media\" and import a video first, " +
+                                    "or choose another footage option."
+                            )
+                        ready++
+                        report(p, Stage.FOOTAGE, "Scene $ready of $n ready", ready.toFloat() / n)
+                        sc.copy(media = media, voice = null, durMs = 0L)
+                    }
+                }
+            }.awaitAll()
         }
         return p.copy(scenes = out, credits = ctx.credits.toList())
     }
@@ -660,7 +678,24 @@ class ShortsEngine(
         }
     }
 
-    private suspend fun doEdit(p: ShortProject): ShortProject {
+    private fun captionDoc(p: ShortProject): CaptionDoc {
+        val words = ArrayList<CaptionWord>()
+        var offset = 0L
+        for (sc in p.scenes) {
+            val toks = sc.text.split(Regex("\\s+")).filter { it.isNotBlank() }
+            val chars = toks.sumOf { it.length + 1 }.coerceAtLeast(1)
+            var t = offset
+            for (w in toks) {
+                val d = (sc.durMs * (w.length + 1).toDouble() / chars).toLong()
+                words.add(CaptionWord(w, t, t + d))
+                t += d
+            }
+            offset += sc.durMs
+        }
+        return CaptionDoc(p.id, p.language.tag, "script", 0L, offset, 0L, words)
+    }
+
+    private suspend fun doEdit(p: ShortProject, withCaptions: Boolean = false): ShortProject {
         val dir = store.dirFor(p.id)
         if (p.scenes.isEmpty() || p.scenes.any { it.media == null }) {
             throw IOException("Some scenes have no footage. Run FOOTAGE & VISUALS first.")
@@ -681,6 +716,14 @@ class ShortsEngine(
             }
         }
 
+        val capStyle = style()
+        val renderer = if (withCaptions) CaptionRenderer(captionDoc(p), capStyle, 1080, 1920) else null
+        val offsets = ArrayList<Long>()
+        var accOffset = 0L
+        p.scenes.forEach {
+            offsets.add(accOffset)
+            accOffset += it.durMs
+        }
         val black = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
         val blank = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val hook = OverlayItem(
@@ -719,6 +762,7 @@ class ShortsEngine(
                 m
             }
             val overlays = mutableListOf<TextureOverlay>(FadeOverlay(black, blank, dur))
+            if (renderer != null) overlays.add(CaptionOverlay(renderer, offsets[idx], 1f, capStyle.positionY))
             if (idx == 0 && p.hook.isNotBlank()) overlays.add(hookOverlay)
             effects += OverlayEffect(ImmutableList.copyOf(overlays))
 
@@ -747,21 +791,31 @@ class ShortsEngine(
             )
         ).build()
 
-        val out = File(dir, "edit.mp4")
+        val out = File(dir, if (withCaptions) "final.mp4" else "edit.mp4")
         if (out.exists()) out.delete()
         report(p, Stage.EDIT, "Assembling scenes, voice and transitions", 0f)
         runTransformer(out, { pr -> report(p, Stage.EDIT, "Assembling scenes, voice and transitions", pr) }) { t ->
             t.start(composition, out.absolutePath)
         }
-        return p.copy(editPath = out.absolutePath)
+        return if (withCaptions) {
+            p.copy(finalPath = out.absolutePath, finalSec = accOffset / 1000, editPath = null)
+        } else {
+            p.copy(editPath = out.absolutePath)
+        }
     }
 
     // ------------------------------------------------------------------ 5. subtitles
 
     private suspend fun doSubs(p: ShortProject): ShortProject {
         val dir = store.dirFor(p.id)
-        val edit = p.editPath?.let { File(it) }?.takeIf { it.exists() }
-            ?: throw IOException("Run VIDEO EDITING first.")
+        val ep = p.editPath
+        if (ep == null || !File(ep).exists()) {
+            if (p.scenes.isEmpty() || p.scenes.any { it.media == null || it.voice == null }) {
+                throw IOException("Run FOOTAGE and VOICE first.")
+            }
+            return doEdit(p, true)
+        }
+        val edit = File(ep)
         val words = ArrayList<CaptionWord>()
         var offset = 0L
         for (s in p.scenes) {

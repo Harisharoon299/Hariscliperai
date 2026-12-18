@@ -123,6 +123,10 @@ fun SettingsScreen(vm: AppViewModel) {
             var pex by remember(cfg) { mutableStateOf(cfg.pexelsKey) }
             var pix by remember(cfg) { mutableStateOf(cfg.pixabayKey) }
             var eleven by remember(cfg) { mutableStateOf(cfg.elevenKey) }
+            var groq by remember(cfg) { mutableStateOf(cfg.groqKey) }
+            var groqM by remember(cfg) { mutableStateOf(cfg.groqModel) }
+            var oai by remember(cfg) { mutableStateOf(cfg.openaiKey) }
+            var oaiM by remember(cfg) { mutableStateOf(cfg.openaiModel) }
             AppCard(Modifier.fillMaxWidth()) {
                 Text("Integrations (optional, free)", style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -141,6 +145,10 @@ fun SettingsScreen(vm: AppViewModel) {
                 KeyField("Pexels API key (stock footage)", pex) { pex = it }
                 KeyField("Pixabay API key (stock footage, alternative)", pix) { pix = it }
                 KeyField("ElevenLabs API key (optional, human voices)", eleven) { eleven = it }
+                KeyField("Groq API key (FREE, fast script writer)", groq) { groq = it }
+                KeyField("Groq model name", groqM) { groqM = it }
+                KeyField("OpenAI / ChatGPT API key (paid, optional)", oai) { oai = it }
+                KeyField("OpenAI model name", oaiM) { oaiM = it }
                 Spacer(Modifier.height(8.dp))
                 NeonButton("Save keys", Modifier.fillMaxWidth()) {
                     vm.setIntegrations(
@@ -155,7 +163,11 @@ fun SettingsScreen(vm: AppViewModel) {
                             geminiModel = gmodel.trim().ifBlank { "gemini-2.0-flash" },
                             pexelsKey = pex.trim(),
                             pixabayKey = pix.trim(),
-                            elevenKey = eleven.trim()
+                            elevenKey = eleven.trim(),
+                            groqKey = groq.trim(),
+                            groqModel = groqM.trim().ifBlank { "llama-3.3-70b-versatile" },
+                            openaiKey = oai.trim(),
+                            openaiModel = oaiM.trim().ifBlank { "gpt-4o-mini" }
                         )
                     )
                 }

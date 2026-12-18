@@ -256,7 +256,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pexelsKey = prefs.getString("ig_pex", "") ?: "",
         pixabayKey = prefs.getString("ig_pix", "") ?: "",
         elevenKey = prefs.getString("ig_el", "") ?: "",
-        elevenVoice = prefs.getString("ig_elv", "") ?: ""
+        elevenVoice = prefs.getString("ig_elv", "") ?: "",
+        groqKey = prefs.getString("ig_groq", "") ?: "",
+        groqModel = prefs.getString("ig_groqm", "llama-3.3-70b-versatile") ?: "llama-3.3-70b-versatile",
+        openaiKey = prefs.getString("ig_oai", "") ?: "",
+        openaiModel = prefs.getString("ig_oaim", "gpt-4o-mini") ?: "gpt-4o-mini"
     )
 
     fun setIntegrations(i: Integrations) {
@@ -274,6 +278,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .putString("ig_pix", i.pixabayKey)
             .putString("ig_el", i.elevenKey)
             .putString("ig_elv", i.elevenVoice)
+            .putString("ig_groq", i.groqKey)
+            .putString("ig_groqm", i.groqModel)
+            .putString("ig_oai", i.openaiKey)
+            .putString("ig_oaim", i.openaiModel)
             .apply()
         _integrations.value = i
     }

@@ -14,7 +14,11 @@ data class Integrations(
     val pexelsKey: String = "",
     val pixabayKey: String = "",
     val elevenKey: String = "",
-    val elevenVoice: String = ""
+    val elevenVoice: String = "",
+    val groqKey: String = "",
+    val groqModel: String = "llama-3.3-70b-versatile",
+    val openaiKey: String = "",
+    val openaiModel: String = "gpt-4o-mini"
 ) {
     val youtubeReady: Boolean get() = ytApiKey.isNotBlank()
     val twitchReady: Boolean get() = twitchId.isNotBlank() && twitchSecret.isNotBlank()
