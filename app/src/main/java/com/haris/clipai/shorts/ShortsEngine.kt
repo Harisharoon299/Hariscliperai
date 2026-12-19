@@ -74,6 +74,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.random.Random
@@ -193,6 +194,9 @@ class ShortsEngine(
         for (later in Stage.values()) if (later.ordinal > st.ordinal) status[later] = StageStatus.PENDING
         return p.copy(
             status = status,
+            // A new script must be approved again, and errors of later stages no longer apply.
+            scriptApproved = if (st == Stage.SCRIPT) false else p.scriptApproved,
+            errors = p.errors.filterKeys { it.ordinal <= st.ordinal },
             editPath = if (st.ordinal < Stage.EDIT.ordinal) null else p.editPath,
             finalPath = if (st.ordinal < Stage.SUBTITLES.ordinal) null else p.finalPath,
             finalSec = if (st.ordinal < Stage.SUBTITLES.ordinal) 0L else p.finalSec,
@@ -394,10 +398,25 @@ class ShortsEngine(
 
     private class WebClip(val file: File, val durMs: Long)
 
+    /** Shared by the parallel scene workers, so every access goes through one lock. */
     private class WebContext {
-        val pool = ArrayList<WebClip>()
-        val usedUrls = HashSet<String>()
-        val credits = LinkedHashSet<String>()
+        private val pool = ArrayList<WebClip>()
+        private val usedUrls = HashSet<String>()
+        private val credits = LinkedHashSet<String>()
+
+        @Synchronized fun poolSize(): Int = pool.size
+        @Synchronized fun claimUrl(url: String): Boolean = usedUrls.add(url)
+        @Synchronized fun add(clip: WebClip, credit: String) {
+            pool.add(clip)
+            credits.add(credit)
+        }
+        @Synchronized fun creditsList(): List<String> = credits.toList()
+        @Synchronized fun pickUsable(needMs: Long): WebClip? {
+            val usable = pool.filter { it.durMs >= needMs }
+            return if (usable.isEmpty()) null else usable[Random.nextInt(usable.size)]
+        }
+        @Synchronized fun newFileName(ext: String): String =
+            "web_${pool.size}_${Random.nextInt(1_000_000_000)}.$ext"
     }
 
     private suspend fun doFootage(p: ShortProject): ShortProject {
@@ -406,26 +425,30 @@ class ShortsEngine(
         val ctx = WebContext()
         val sem = Semaphore(3)
         val n = p.scenes.size
-        var ready = 0
+        val ready = AtomicInteger(0)
         val out: List<ShortScene> = coroutineScope {
             p.scenes.mapIndexed { i, sc ->
                 async {
+                    val done = {
+                        val count = ready.incrementAndGet()
+                        report(p, Stage.FOOTAGE, "Scene $count of $n ready", count.toFloat() / n)
+                    }
                     if (sc.locked && sc.media != null) {
+                        done()
                         sc
                     } else {
                         val media = sem.withPermit { fetchMedia(p, sc, i, estimateMs(sc.text), dir, cfg, ctx) }
                             ?: throw IOException(
-                                "Could not get footage for scene ${i + 1}. Pick \"My own media\" and import a video first, " +
+                                "Could not get footage for scene ${i + 1}. Import a longer video from your phone, " +
                                     "or choose another footage option."
                             )
-                        ready++
-                        report(p, Stage.FOOTAGE, "Scene $ready of $n ready", ready.toFloat() / n)
+                        done()
                         sc.copy(media = media, voice = null, durMs = 0L)
                     }
                 }
             }.awaitAll()
         }
-        return p.copy(scenes = out, credits = ctx.credits.toList())
+        return p.copy(scenes = out, credits = ctx.creditsList())
     }
 
     private fun cleanQuery(text: String, fallback: String): String {
@@ -470,23 +493,21 @@ class ShortsEngine(
             return SceneMedia(MediaKind.VIDEO, Uri.fromFile(c.file).toString(), if (maxStart > 0) Random.nextLong(maxStart) else 0L)
         }
         try {
-            if (ctx.pool.size < 4) {
+            if (ctx.poolSize() < 4) {
                 val queries = listOf(query, query.split(" ").take(2).joinToString(" "), "nature landscape")
                     .filter { it.isNotBlank() }.distinct()
                 for (q in queries) {
                     val found = withContext(Dispatchers.IO) { CommonsClient.search(q) }
-                        .filter { it.url !in ctx.usedUrls }
                     for (c in found.take(3)) {
-                        ctx.usedUrls.add(c.url)
+                        if (!ctx.claimUrl(c.url)) continue
                         val ext = c.url.substringAfterLast('.', "webm").take(4)
-                        val f = File(dir, "web_${ctx.pool.size}_${System.currentTimeMillis() % 100000}.$ext")
+                        val f = File(dir, ctx.newFileName(ext))
                         try {
                             withContext(Dispatchers.IO) { downloadFile(c.url, f, 60_000) { isActive } }
                             val d = withContext(Dispatchers.IO) { videoDurationMs(Uri.fromFile(f).toString()) }
                             if (d >= need) {
                                 val clip = WebClip(f, d)
-                                ctx.pool.add(clip)
-                                ctx.credits.add(c.credit)
+                                ctx.add(clip, c.credit)
                                 return pick(clip)
                             }
                             f.delete()
@@ -503,8 +524,7 @@ class ShortsEngine(
         } catch (e: Exception) {
             // fall through to clips already downloaded
         }
-        val usable = ctx.pool.filter { it.durMs >= need }
-        return if (usable.isNotEmpty()) pick(usable.random()) else null
+        return ctx.pickUsable(need)?.let { pick(it) }
     }
 
     private suspend fun aiImage(visual: String, tone: Tone, i: Int, dir: File): SceneMedia? {

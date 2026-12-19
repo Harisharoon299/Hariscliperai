@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Only private app folders are shared, never other files on the phone. -->
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+</paths>

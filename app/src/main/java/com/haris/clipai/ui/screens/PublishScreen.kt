@@ -8,6 +8,8 @@ import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
@@ -106,6 +108,12 @@ fun PublishScreen(vm: AppViewModel, onBack: () -> Unit, onSettings: () -> Unit) 
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            // Keep read access after the picker closes, so upload stays possible later.
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (e: Exception) {
+                // Some providers give only a temporary grant; the upload works while the app stays open.
+            }
             scope.launch {
                 val d = withContext(Dispatchers.IO) { probe(context, uri) }
                 if (d != null) {
@@ -156,8 +164,18 @@ fun PublishScreen(vm: AppViewModel, onBack: () -> Unit, onSettings: () -> Unit) 
 
     fun shareOther() {
         val d = draft ?: return
+        // A file:// link makes Android 7+ throw. Share a content:// link through FileProvider instead.
+        val uri = try {
+            if (d.uri.scheme == "file") {
+                val path = d.uri.path ?: throw IllegalArgumentException("missing path")
+                FileProvider.getUriForFile(context, context.packageName + ".fileprovider", File(path))
+            } else d.uri
+        } catch (e: Exception) {
+            note = "Could not prepare this clip for sharing (${e.message ?: "file missing"})."
+            return
+        }
         val send = Intent(Intent.ACTION_SEND).setType("video/mp4")
-            .putExtra(Intent.EXTRA_STREAM, d.uri)
+            .putExtra(Intent.EXTRA_STREAM, uri)
             .putExtra(Intent.EXTRA_TEXT, description.ifBlank { title })
             .putExtra(Intent.EXTRA_SUBJECT, title)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

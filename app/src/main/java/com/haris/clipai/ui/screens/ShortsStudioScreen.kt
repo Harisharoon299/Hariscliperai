@@ -1,9 +1,15 @@
 package com.haris.clipai.ui.screens
 
+import android.Manifest
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +75,7 @@ import com.haris.clipai.shorts.Tone
 import com.haris.clipai.shorts.VoiceEngine
 import com.haris.clipai.shorts.VoiceType
 import com.haris.clipai.shorts.resetFrom
+import com.haris.clipai.shorts.withManualScript
 import com.haris.clipai.studio.AiWriter
 import com.haris.clipai.studio.StudioLang
 import com.haris.clipai.ui.AppViewModel
@@ -141,10 +148,29 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
     var formNote by remember { mutableStateOf<String?>(null) }
     var showTarget by remember { mutableStateOf(false) }
     var showScript by remember { mutableStateOf(false) }
+    var showManual by remember { mutableStateOf(false) }
     var showScenes by remember { mutableStateOf(false) }
     var previewPath by remember { mutableStateOf<String?>(null) }
     var elevenVoices by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var info by remember { mutableStateOf<String?>(null) }
+
+    // On Android 8-9 saving to the gallery needs the storage permission. Hold the action until it is granted.
+    var pendingSave by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val action = pendingSave
+        pendingSave = null
+        if (ok && action != null) action()
+        else if (!ok) info = "Storage permission is needed to save on Android 8-9."
+    }
+    fun saveWithPermission(action: () -> Unit) {
+        val needs = Build.VERSION.SDK_INT < 29 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        if (needs) {
+            pendingSave = action
+            permLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else action()
+    }
 
     val audio = remember { arrayOfNulls<MediaPlayer>(1) }
     DisposableEffect(Unit) { onDispose { audio[0]?.release() } }
@@ -181,6 +207,20 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
         vm.upsertShort(p)
         vm.currentShortId = p.id
         vm.shortsEngine.generateScript(p)
+    }
+
+    fun saveManualScript(raw: String, manualTitle: String) {
+        val base = if (current != null) current!! else ShortProject(
+            id = UUID.randomUUID().toString().take(8), topic = topic.trim().ifBlank { manualTitle.trim().ifBlank { "Manual script" } },
+            category = category.trim(), targetSec = durationSec, language = language, tone = tone,
+            voiceType = voiceType, engine = if (cfg.geminiKey.isNotBlank()) VoiceEngine.GEMINI else VoiceEngine.PHONE,
+            footage = FootageMode.WEB
+        )
+        val updated = base.withManualScript(raw, manualTitle)
+        vm.upsertShort(updated)
+        vm.currentShortId = updated.id
+        formNote = null
+        showManual = false
     }
 
     LazyColumn(
@@ -251,6 +291,15 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                 NeonButton("GENERATE SCRIPT", Modifier.fillMaxWidth(), icon = Icons.Filled.AutoAwesome, enabled = !busy) {
                     startNew()
                 }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { showManual = true }, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("PASTE MANUAL SCRIPT", color = Neon) }
+                Text(
+                    "Have your own script? Skip AI and paste it here.",
+                    color = TextSecondary, style = MaterialTheme.typography.labelMedium
+                )
             }
         }
 
@@ -283,11 +332,15 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
             item {
                 StageCard(1, Stage.SCRIPT, p, active) {
                     if (p.scenes.isEmpty()) {
-                        Text("Write a topic above and press GENERATE SCRIPT.", color = TextSecondary,
+                        Text("Write a topic above and press GENERATE SCRIPT, or paste your own script.", color = TextSecondary,
                             style = MaterialTheme.typography.bodyMedium)
                         if (p.statusOf(Stage.SCRIPT) == StageStatus.FAILED) {
                             Spacer(Modifier.height(6.dp))
                             NeonButton("Try again", enabled = !busy) { vm.shortsEngine.generateScript(p) }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(onClick = { showManual = true }, enabled = !busy) {
+                            Text("Paste manual script", color = Neon)
                         }
                     } else {
                         Text(p.title, style = MaterialTheme.typography.titleMedium)
@@ -305,6 +358,9 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                             OutlinedButton(onClick = { showScript = true }, enabled = !busy) { Text("Edit script", color = Neon) }
                             OutlinedButton(onClick = { vm.shortsEngine.generateScript(p) }, enabled = !busy) {
                                 Text("Regenerate", color = Neon)
+                            }
+                            OutlinedButton(onClick = { showManual = true }, enabled = !busy) {
+                                Text("Paste manual script", color = Neon)
                             }
                             if (!p.scriptApproved) {
                                 NeonButton("Approve script", enabled = !busy) { vm.upsertShort(p.copy(scriptApproved = true)) }
@@ -550,12 +606,14 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                                 Text("REGENERATE", color = Neon)
                             }
                             OutlinedButton(onClick = {
-                                scope.launch {
-                                    info = try {
-                                        withContext(Dispatchers.IO) { MediaSaver.saveToGallery(context, File(fin), "short_${p.id}.mp4") }
-                                        "Saved to Movies/HarisClipAI."
-                                    } catch (e: Exception) {
-                                        "Could not save: ${e.message ?: "error"}"
+                                saveWithPermission {
+                                    scope.launch {
+                                        info = try {
+                                            withContext(Dispatchers.IO) { MediaSaver.saveToGallery(context, File(fin), "short_${p.id}.mp4") }
+                                            "Saved to Movies/HarisClipAI."
+                                        } catch (e: Exception) {
+                                            "Could not save: ${e.message ?: "error"}"
+                                        }
                                     }
                                 }
                             }) { Text("DOWNLOAD MP4", color = Neon) }
@@ -564,12 +622,14 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             NeonButton("APPROVE & SAVE") {
                                 vm.upsertShort(p.copy(approved = true))
-                                scope.launch {
-                                    info = try {
-                                        withContext(Dispatchers.IO) { MediaSaver.saveToGallery(context, File(fin), "short_${p.id}.mp4") }
-                                        "Approved and saved to Movies/HarisClipAI."
-                                    } catch (e: Exception) {
-                                        "Approved. Saving to the gallery failed: ${e.message ?: "error"}"
+                                saveWithPermission {
+                                    scope.launch {
+                                        info = try {
+                                            withContext(Dispatchers.IO) { MediaSaver.saveToGallery(context, File(fin), "short_${p.id}.mp4") }
+                                            "Approved and saved to Movies/HarisClipAI."
+                                        } catch (e: Exception) {
+                                            "Approved. Saving to the gallery failed: ${e.message ?: "error"}"
+                                        }
                                     }
                                 }
                             }
@@ -641,6 +701,15 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
     val cp = current
     if (showScript && cp != null) {
         ScriptEditDialog(cp, onSave = { vm.upsertShort(it); showScript = false }, onClose = { showScript = false })
+    }
+    if (showManual) {
+        val existing = cp
+        ManualScriptDialog(
+            initialText = existing?.scenes?.joinToString("\n") { it.text }.orEmpty(),
+            initialTitle = existing?.title.orEmpty(),
+            onSave = { raw, manualTitle -> saveManualScript(raw, manualTitle) },
+            onClose = { showManual = false }
+        )
     }
     if (showScenes && cp != null) {
         ScenesDialog(cp, onChange = { vm.upsertShort(it) }, onClose = { showScenes = false })

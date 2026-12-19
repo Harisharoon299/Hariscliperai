@@ -30,6 +30,13 @@ class ProjectStore(context: Context) {
                 )
             }
         } catch (e: Exception) {
+            // Keep a copy of the broken file, so the next save cannot silently erase it.
+            try {
+                val bad = File(file.parentFile, "projects.json.bad")
+                if (bad.exists()) bad.delete()
+                file.renameTo(bad)
+            } catch (ignored: Exception) {
+            }
             emptyList()
         }
     }
