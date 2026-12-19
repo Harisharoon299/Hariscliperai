@@ -202,7 +202,7 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
         val p = ShortProject(
             id = UUID.randomUUID().toString().take(8), topic = topic.trim(), category = category.trim(),
             targetSec = durationSec, language = language, tone = tone, voiceType = voiceType,
-            engine = engine, footage = FootageMode.WEB
+            engine = engine, footage = FootageMode.AI_IMAGES
         )
         vm.upsertShort(p)
         vm.currentShortId = p.id
@@ -214,7 +214,7 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
             id = UUID.randomUUID().toString().take(8), topic = topic.trim().ifBlank { manualTitle.trim().ifBlank { "Manual script" } },
             category = category.trim(), targetSec = durationSec, language = language, tone = tone,
             voiceType = voiceType, engine = if (cfg.geminiKey.isNotBlank()) VoiceEngine.GEMINI else VoiceEngine.PHONE,
-            footage = FootageMode.WEB
+            footage = FootageMode.AI_IMAGES
         )
         val updated = base.withManualScript(raw, manualTitle)
         vm.upsertShort(updated)
@@ -382,12 +382,12 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                         }
                     }
                     if (p.footage == FootageMode.WEB) {
-                        Text("Finds free-to-use videos about your topic (Pexels/Pixabay if you added keys, otherwise Wikimedia Commons), " +
-                            "downloads them and cuts clips. Credits are added to the description automatically.",
+                        Text("Makes an AI picture for every scene that matches the scene text (free, no key). " +
+                            "Free web videos are used only if the picture service is busy. Video credits are added to the description automatically.",
                             color = TextSecondary, style = MaterialTheme.typography.labelMedium)
                     }
                     if (p.footage == FootageMode.AI_IMAGES) {
-                        Text("AI pictures (free, no key) are animated with zoom and pan. Real AI video generators are paid, so they are not used.",
+                        Text("Every scene gets its own AI picture made from the scene text and visual, then animated with zoom and pan. Free, no key.",
                             color = TextSecondary, style = MaterialTheme.typography.labelMedium)
                     }
                     if (p.footage == FootageMode.STOCK && cfg.pexelsKey.isBlank() && cfg.pixabayKey.isBlank()) {

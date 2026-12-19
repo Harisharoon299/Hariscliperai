@@ -466,15 +466,18 @@ class ShortsEngine(
         ctx: WebContext
     ): SceneMedia? {
         val query = cleanQuery(sc.visual, p.category.ifBlank { "nature" })
+        val hasStockKeys = cfg.pexelsKey.isNotBlank() || cfg.pixabayKey.isNotBlank()
+        // AI pictures come first so every scene shows a picture that matches its text.
         val order = when (p.footage) {
-            FootageMode.WEB -> listOf("stock", "web", "ai", "card")
+            FootageMode.WEB -> listOf("ai", "stock", "web", "library", "card")
             FootageMode.AI_IMAGES -> listOf("ai", "stock", "library", "card")
-            FootageMode.STOCK -> listOf("stock", "web", "ai", "library", "card")
+            FootageMode.STOCK -> if (hasStockKeys) listOf("stock", "ai", "web", "library", "card")
+                else listOf("ai", "stock", "web", "library", "card")
             FootageMode.OWN -> listOf("library")
         }
         for (src in order) {
             val m = when (src) {
-                "ai" -> aiImage(query, p.tone, i, dir)
+                "ai" -> aiImage(p, sc, i, dir)
                 "stock" -> stockVideo(query, estMs, i, dir, cfg)
                 "web" -> webVideo(query, estMs, dir, ctx)
                 "library" -> libraryVideo(estMs)
@@ -527,26 +530,45 @@ class ShortsEngine(
         return ctx.pickUsable(need)?.let { pick(it) }
     }
 
-    private suspend fun aiImage(visual: String, tone: Tone, i: Int, dir: File): SceneMedia? {
-        val safe = if (tone == Tone.ISLAMIC) {
-            ", no people, no human faces, no depiction of prophets, peaceful scenery or architecture"
+    /**
+     * Draws a new picture for one scene with a free AI image service.
+     * The prompt uses the scene's spoken text and its visual note, so the picture shows that moment.
+     */
+    private suspend fun aiImage(p: ShortProject, sc: ShortScene, i: Int, dir: File): SceneMedia? {
+        val visual = sc.visual.replace(Regex("\\s+"), " ").trim().ifBlank { p.topic.trim() }
+        val sceneText = sc.text.replace(Regex("\\s+"), " ").trim().take(240)
+        val topic = p.topic.replace(Regex("\\s+"), " ").trim().take(120)
+        val safe = if (p.tone == Tone.ISLAMIC) {
+            " No people, no human faces, no depiction of prophets; show peaceful scenery or architecture only."
         } else ""
-        val prompt = "$visual, cinematic lighting, highly detailed, vertical composition$safe"
-        val url = "https://image.pollinations.ai/prompt/" + URLEncoder.encode(prompt, "UTF-8") +
-            "?width=720&height=1280&nologo=true&seed=" + Random.nextInt(1_000_000)
+        val prompt = buildString {
+            append("A realistic vertical photograph for a YouTube Short. Main subject: $visual. ")
+            if (topic.isNotEmpty()) append("Topic: $topic. ")
+            append("Show exactly this moment of the story: $sceneText. ")
+            append("Cinematic lighting, rich colours, sharp focus, high detail, portrait 9:16. ")
+            append("No text, no letters, no words, no captions, no watermark, no logo, no border.")
+            append(safe)
+        }
         val f = File(dir, "img_$i.jpg")
-        for (attempt in 0 until 3) {
+        for (attempt in 0 until 4) {
+            // A new seed on every try gives a fresh picture if the service was busy.
+            val url = "https://image.pollinations.ai/prompt/" + URLEncoder.encode(prompt, "UTF-8") +
+                "?width=720&height=1280&model=flux&nologo=true&referrer=harisclipai&seed=" + Random.nextInt(1_000_000)
             try {
                 withContext(Dispatchers.IO) { downloadFile(url, f, 90_000) { isActive } }
                 val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(f.absolutePath, b)
-                if (b.outWidth > 0) return SceneMedia(MediaKind.IMAGE, f.absolutePath)
+                if (b.outWidth > 0 && b.outHeight > 0 && f.length() > 2000L) {
+                    return SceneMedia(MediaKind.IMAGE, f.absolutePath)
+                }
+                f.delete()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // the free service is sometimes busy: wait and try again
+                f.delete()
             }
-            delay(3000L * (attempt + 1))
+            delay(2500L * (attempt + 1))
         }
         return null
     }

@@ -147,6 +147,65 @@ object ElevenLabs {
 }
 
 object Wav {
+    /**
+     * Changes the speed of mono 16-bit audio without changing its pitch (WSOLA).
+     * The Gemini voice is generated at normal speed and then stretched to the chosen speed.
+     */
+    fun stretch(pcm: ByteArray, rate: Int, speed: Float): ByteArray {
+        if (abs(speed - 1f) < 0.01f) return pcm
+        val n = pcm.size / 2
+        if (n < rate / 4) return pcm
+        val s = ShortArray(n) { i ->
+            ((pcm[i * 2].toInt() and 0xFF) or (pcm[i * 2 + 1].toInt() shl 8)).toShort()
+        }
+        val w = ((rate * 0.03f).toInt() and 0x7FFFFFFE).coerceAtLeast(64)
+        val hs = w / 2
+        val ha = (hs * speed).toInt().coerceAtLeast(1)
+        val tol = (rate * 0.006f).toInt().coerceAtLeast(8)
+        val win = FloatArray(w) { i -> (0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * i / w)).toFloat() }
+        val outLen = (n / speed).toInt() + w + hs
+        val acc = FloatArray(outLen)
+        var outPos = 0
+        var inPos = 0
+        var prev = -1
+        while (outPos + w <= outLen && inPos + w <= n) {
+            var start = inPos
+            if (prev >= 0) {
+                // Line the new frame up with the tail of the previous frame (a smooth join).
+                val ref = prev + hs
+                val from = (inPos - tol).coerceAtLeast(prev + hs)
+                val to = (inPos + tol).coerceAtMost(n - w)
+                if (from <= to && ref + hs <= n) {
+                    var best = from
+                    var bestScore = Float.NEGATIVE_INFINITY
+                    var c = from
+                    while (c <= to) {
+                        var score = 0f
+                        for (k in 0 until hs) score += s[c + k] * s[ref + k]
+                        if (score > bestScore) {
+                            bestScore = score
+                            best = c
+                        }
+                        c += 1
+                    }
+                    start = best
+                }
+            }
+            for (k in 0 until w) acc[outPos + k] += s[start + k] * win[k]
+            prev = start
+            outPos += hs
+            inPos = start + ha
+        }
+        val outN = (outPos - hs + w).coerceIn(0, outLen)
+        val res = ByteArray(outN * 2)
+        for (i in 0 until outN) {
+            val v = acc[i].toInt().coerceIn(-32768, 32767)
+            res[i * 2] = (v and 0xFF).toByte()
+            res[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+        }
+        return res
+    }
+
     fun write(file: File, pcm: ByteArray, rate: Int) {
         val out = ByteArrayOutputStream()
         val h = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
@@ -215,18 +274,6 @@ class VoiceSynth(private val app: Application) {
         return null
     }
 
-    private fun accent(l: StudioLang) = when (l) {
-        StudioLang.URDU, StudioLang.ROMAN -> "natural Pakistani"
-        StudioLang.HINDI -> "natural Indian"
-        StudioLang.ENGLISH -> "clear neutral"
-    }
-
-    private fun pace(speed: Float) = when {
-        speed < 0.9f -> "slowly"
-        speed > 1.1f -> "quickly"
-        else -> "at a natural pace"
-    }
-
     suspend fun synthScenes(
         p: ShortProject,
         cfg: Integrations,
@@ -241,11 +288,16 @@ class VoiceSynth(private val app: Application) {
                 val groups = texts.indices.chunked(5)
                 for ((gi, group) in groups.withIndex()) {
                     report("Recording the narration (${gi + 1} of ${groups.size})", gi.toFloat() / groups.size)
-                    val joined = group.joinToString("\n\n") { texts[it] }
-                    val prompt = "Say ${pace(p.voiceSpeed)} in ${p.voiceType.style}, with a ${accent(p.language)} accent and " +
-                        "natural pauses between paragraphs:\n\n$joined"
-                    val (pcm, rate) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    // Send only the narration. Gemini sometimes reads instruction words (like
+                    // "deep male voice" or "Pakistani accent") aloud when they are in the prompt.
+                    // The voice character comes from the chosen voice name, and the speed is
+                    // applied to the audio afterwards.
+                    val prompt = group.joinToString("\n\n") { texts[it] }
+                    val (rawPcm, rate) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         GeminiTts.synth(cfg.geminiKey, p.voiceType.geminiVoice, prompt)
+                    }
+                    val pcm = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        Wav.stretch(rawPcm, rate, p.voiceSpeed)
                     }
                     val parts = Wav.splitAtPauses(pcm, rate, group.map { texts[it].length.coerceAtLeast(1) })
                     group.forEachIndexed { k, sceneIdx ->
