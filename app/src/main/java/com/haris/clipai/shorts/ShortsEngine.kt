@@ -135,6 +135,11 @@ class ShortsEngine(
     private var aiLastAt = 0L
     // The fast free image service allows many pictures at once, so scenes run side by side.
     private val fastAiSlots = Semaphore(8)
+    // Backup picture service is rate limited. After a few refusals it is skipped for 5 minutes.
+    private val pollFails = AtomicInteger(0)
+    @Volatile private var pollBlockedUntil = 0L
+    // Why a scene got no picture, shown to the user in the error message.
+    private val aiFailures = java.util.concurrent.ConcurrentHashMap<Int, String>()
     @Volatile private var latest: ShortProject? = null
 
     private fun report(p: ShortProject, stage: Stage, text: String, progress: Float?) {
@@ -436,6 +441,7 @@ class ShortsEngine(
         val dir = store.dirFor(p.id)
         val cfg = integrations()
         val ctx = WebContext()
+        aiFailures.clear()
         val sem = Semaphore(8)
         val n = p.scenes.size
         val ready = AtomicInteger(0)
@@ -496,9 +502,11 @@ class ShortsEngine(
         latest = merged
         if (missing.isNotEmpty()) {
             val list = missing.sorted().joinToString(", ") { (it + 1).toString() }
+            val why = missing.sorted().mapNotNull { aiFailures[it] }.firstOrNull()
+                ?.let { " The free picture service said: $it." } ?: ""
             throw PartialProjectFailure(
                 merged,
-                "Could not make pictures for scene $list. Check your internet connection and tap Retry."
+                "Could not make pictures for scene $list.$why Check your internet and tap Retry in a minute."
             )
         }
         return merged
@@ -576,7 +584,7 @@ class ShortsEngine(
         // AI pictures come first so every scene shows a picture that matches its text.
         val order = when (p.footage) {
             FootageMode.WEB -> listOf("ai", "stock", "web", "library", "card")
-            FootageMode.AI_IMAGES -> listOf("ai", "stock", "library", "card")
+            FootageMode.AI_IMAGES -> listOf("ai", "stock", "library")
             FootageMode.STOCK -> if (hasStockKeys) listOf("stock", "ai", "web", "library", "card")
                 else listOf("ai", "stock", "web", "library", "card")
             FootageMode.OWN -> listOf("library")
@@ -669,15 +677,20 @@ class ShortsEngine(
         }
         val f = File(dir, "img_$i.jpg")
         // Fast free picture service first: no key and many pictures at the same time.
-        if (fastAiImage(prompt, f)) {
-            val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(f.absolutePath, b)
-            if (b.outWidth > 0 && b.outHeight > 0 && f.length() > 2000L) {
-                return SceneMedia(MediaKind.IMAGE, f.absolutePath)
-            }
+        val fastErr = fastAiImage(prompt, f)
+        if (fastErr == null) {
+            if (validImage(f)) return SceneMedia(MediaKind.IMAGE, f.absolutePath)
             f.delete()
         }
-        for (attempt in 0 until 7) {
+        // Backup: Pollinations. The free service allows only one picture every 45 seconds,
+        // so give it two tries at most. If it keeps refusing, stop at once instead of
+        // keeping the user waiting for many minutes.
+        var pollErr = "not tried"
+        for (attempt in 0 until 2) {
+            if (System.currentTimeMillis() < pollBlockedUntil) {
+                pollErr = "limit reached, wait a few minutes"
+                break
+            }
             // A new seed on every try gives a fresh picture if the service was busy.
             val seed = Random.nextInt(1_000_000)
             val encPrompt = URLEncoder.encode(prompt, "UTF-8")
@@ -687,6 +700,7 @@ class ShortsEngine(
                 "https://image.pollinations.ai/prompt/$encPrompt?width=720&height=1280&model=flux&nologo=true&referrer=harisclipai&seed=$seed"
             }
             val waitMs = aiGate.withLock {
+                if (System.currentTimeMillis() < pollBlockedUntil) return@withLock Long.MIN_VALUE
                 // The free image service allows only one picture every 45 seconds from one network.
                 // Requests go one by one with a small gap, so no scene falls back to a text card.
                 if (key.isBlank() && aiLastAt > 0L) {
@@ -696,28 +710,44 @@ class ShortsEngine(
                 aiLastAt = System.currentTimeMillis()
                 withContext(Dispatchers.IO) { aiFetch(url, f, key) { isActive } }
             }
+            if (waitMs == Long.MIN_VALUE) {
+                pollErr = "limit reached, wait a few minutes"
+                break
+            }
             if (waitMs == null) {
-                val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(f.absolutePath, b)
-                if (b.outWidth > 0 && b.outHeight > 0 && f.length() > 2000L) {
+                if (validImage(f)) {
+                    pollFails.set(0)
                     return SceneMedia(MediaKind.IMAGE, f.absolutePath)
                 }
                 f.delete()
+                pollErr = "bad image"
                 delay(4000L)
             } else {
                 f.delete()
-                delay(waitMs)
+                pollErr = if (waitMs >= 30_000L) "rate limit" else "busy"
+                if (key.isBlank() && pollFails.incrementAndGet() >= 2) {
+                    pollBlockedUntil = System.currentTimeMillis() + 5 * 60_000L
+                }
+                if (waitMs > 0L) delay(waitMs)
             }
         }
+        aiFailures[i] = "fast service $fastErr, backup $pollErr"
         return null
+    }
+
+    private fun validImage(f: File): Boolean {
+        val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.absolutePath, b)
+        return b.outWidth > 0 && b.outHeight > 0 && f.length() > 2000L
     }
 
     /**
      * Fast keyless picture service. Many scenes can be made at the same time, so the whole
      * footage stage finishes in a minute or two instead of many minutes.
      */
-    private suspend fun fastAiImage(prompt: String, dest: File): Boolean {
+    private suspend fun fastAiImage(prompt: String, dest: File): String? {
         val tmp = File(dest.parentFile, dest.name + ".tmp")
+        var reason = "no answer"
         for (attempt in 0 until 2) {
             val wait = try {
                 fastAiSlots.withPermit {
@@ -767,10 +797,11 @@ class ShortsEngine(
                                         tmp.delete()
                                     }
                                 }
-                                if (ok) 0L else 4000L
+                                if (ok) 0L else { reason = "bad image"; 4000L }
                             } else {
                                 val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
                                 val secs = conn.getHeaderField("retry-after")?.trim()?.toLongOrNull()
+                                reason = "HTTP $code"
                                 when (code) {
                                     429 -> ((secs ?: 8L).coerceIn(1L, 20L)) * 1000L
                                     in 500..599 -> 4000L
@@ -780,6 +811,7 @@ class ShortsEngine(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: IOException) {
+                            reason = "network error"
                             3000L
                         } finally {
                             conn.disconnect()
@@ -789,13 +821,14 @@ class ShortsEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                reason = "network error"
                 0L
             }
-            if (wait == 0L) return false
-            if (attempt == 1) return false
+            if (wait == 0L) return null
+            if (attempt == 1) return reason
             delay(wait)
         }
-        return false
+        return reason
     }
 
     /** Decodes any downloaded picture (webp, png, jpeg) and saves it as a clean JPEG. */
