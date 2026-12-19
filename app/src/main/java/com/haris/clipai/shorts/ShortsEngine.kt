@@ -133,6 +133,8 @@ class ShortsEngine(
     private val handler = Handler(Looper.getMainLooper())
     private val aiGate = Mutex()
     private var aiLastAt = 0L
+    // The fast free image service allows many pictures at once, so scenes run side by side.
+    private val fastAiSlots = Semaphore(8)
     @Volatile private var latest: ShortProject? = null
 
     private fun report(p: ShortProject, stage: Stage, text: String, progress: Float?) {
@@ -434,7 +436,7 @@ class ShortsEngine(
         val dir = store.dirFor(p.id)
         val cfg = integrations()
         val ctx = WebContext()
-        val sem = Semaphore(3)
+        val sem = Semaphore(8)
         val n = p.scenes.size
         val ready = AtomicInteger(0)
         // Clear the old footage of unlocked scenes at once. Saved cards from an older run
@@ -448,6 +450,7 @@ class ShortsEngine(
         // so the AI picture shows the same people, action and place as the text.
         report(p, Stage.FOOTAGE, "Writing picture descriptions", 0f)
         val visuals = sceneVisuals(p, cfg)
+        report(p, Stage.FOOTAGE, "Making AI pictures", 0f)
         val out = arrayOfNulls<ShortScene>(n)
         val missing = java.util.Collections.synchronizedList(ArrayList<Int>())
         coroutineScope {
@@ -521,14 +524,14 @@ class ShortsEngine(
                 "Scenes:\n$lines\n" +
                 "Reply ONLY JSON: {\"prompts\": [\"prompt for scene 1\", \"prompt for scene 2\", ...]} " +
                 "with exactly ${p.scenes.size} items."
-            // This step is optional: give it a hard 35 second limit, then use the scene notes.
+            // This step is optional: give it a hard 25 second limit, then use the scene notes.
             // A slow or stuck AI call must never stop the video from being made.
             val j = withContext(Dispatchers.IO) {
                 val ex = java.util.concurrent.Executors.newSingleThreadExecutor()
                 try {
                     val fut = ex.submit<org.json.JSONObject> { AiWriter.generateJson(cfg, prompt) }
                     try {
-                        fut.get(35, java.util.concurrent.TimeUnit.SECONDS)
+                        fut.get(25, java.util.concurrent.TimeUnit.SECONDS)
                     } catch (e: java.util.concurrent.TimeoutException) {
                         fut.cancel(true)
                         null
@@ -665,6 +668,15 @@ class ShortsEngine(
             append(safe)
         }
         val f = File(dir, "img_$i.jpg")
+        // Fast free picture service first: no key and many pictures at the same time.
+        if (fastAiImage(prompt, f)) {
+            val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, b)
+            if (b.outWidth > 0 && b.outHeight > 0 && f.length() > 2000L) {
+                return SceneMedia(MediaKind.IMAGE, f.absolutePath)
+            }
+            f.delete()
+        }
         for (attempt in 0 until 7) {
             // A new seed on every try gives a fresh picture if the service was busy.
             val seed = Random.nextInt(1_000_000)
@@ -698,6 +710,105 @@ class ShortsEngine(
             }
         }
         return null
+    }
+
+    /**
+     * Fast keyless picture service. Many scenes can be made at the same time, so the whole
+     * footage stage finishes in a minute or two instead of many minutes.
+     */
+    private suspend fun fastAiImage(prompt: String, dest: File): Boolean {
+        val tmp = File(dest.parentFile, dest.name + ".tmp")
+        for (attempt in 0 until 2) {
+            val wait = try {
+                fastAiSlots.withPermit {
+                    withContext(Dispatchers.IO) {
+                        val conn = URL("https://www.grexlabs.in/api/v1/images/generations")
+                            .openConnection() as HttpURLConnection
+                        conn.requestMethod = "POST"
+                        conn.doOutput = true
+                        conn.connectTimeout = 15_000
+                        conn.readTimeout = 100_000
+                        conn.setRequestProperty("Content-Type", "application/json")
+                        conn.setRequestProperty("User-Agent", "HarisClipAI/1.0")
+                        try {
+                            val body = org.json.JSONObject()
+                                .put("prompt", prompt)
+                                .put("n", 1)
+                                .put("size", "720x1280")
+                                .put("response_format", "url")
+                                .toString()
+                            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                            val code = conn.responseCode
+                            if (code in 200..299) {
+                                val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                                val item = org.json.JSONObject(text).optJSONArray("data")?.optJSONObject(0)
+                                val url = item?.optString("url").orEmpty()
+                                val b64 = item?.optString("b64_json").orEmpty()
+                                var ok = false
+                                if (url.startsWith("http")) {
+                                    try {
+                                        downloadFile(url, tmp, 60_000) { isActive }
+                                        ok = saveAsJpeg(tmp, dest)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        ok = false
+                                    } finally {
+                                        tmp.delete()
+                                    }
+                                } else if (b64.isNotBlank()) {
+                                    try {
+                                        val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                                        tmp.writeBytes(bytes)
+                                        ok = saveAsJpeg(tmp, dest)
+                                    } catch (e: Exception) {
+                                        ok = false
+                                    } finally {
+                                        tmp.delete()
+                                    }
+                                }
+                                if (ok) 0L else 4000L
+                            } else {
+                                val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                                val secs = conn.getHeaderField("retry-after")?.trim()?.toLongOrNull()
+                                when (code) {
+                                    429 -> ((secs ?: 8L).coerceIn(1L, 20L)) * 1000L
+                                    in 500..599 -> 4000L
+                                    else -> if (err.contains("busy", true)) 4000L else 0L
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: IOException) {
+                            3000L
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                0L
+            }
+            if (wait == 0L) return false
+            if (attempt == 1) return false
+            delay(wait)
+        }
+        return false
+    }
+
+    /** Decodes any downloaded picture (webp, png, jpeg) and saves it as a clean JPEG. */
+    private fun saveAsJpeg(src: File, dest: File): Boolean {
+        return try {
+            if (!src.exists() || src.length() < 1000L) return false
+            val bmp = BitmapFactory.decodeFile(src.absolutePath) ?: return false
+            val ok = dest.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            bmp.recycle()
+            ok && dest.length() > 2000L
+        } catch (e: Exception) {
+            false
+        }
     }
 
     /** Downloads one AI picture. Returns null on success, or how long to wait before the next try. */
