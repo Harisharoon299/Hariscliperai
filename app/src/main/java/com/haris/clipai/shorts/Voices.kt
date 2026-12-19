@@ -64,7 +64,20 @@ object GeminiTts {
                 last = e
                 val m = (e.message ?: "").lowercase()
                 if (e.code == 429) {
-                    Thread.sleep(15_000L)
+                    // The free Gemini voice allows only about 10 requests a day. A daily limit
+                    // cannot be fixed by waiting a few seconds, so tell the user at once.
+                    if (m.contains("per day") || m.contains("perday") || m.contains("daily")) {
+                        throw IOException(
+                            "The free Gemini voice limit for today is used up (about 10 videos a day). " +
+                                "It resets at 1:00 PM Pakistan time. For unlimited natural human voice, " +
+                                "add a free ElevenLabs key in Settings, or pick Phone voice now."
+                        )
+                    }
+                    // A per-minute limit: wait the time Google asks for, then try once more.
+                    if (attempt >= 1) break
+                    val asked = Regex("retry in ([0-9.]+)s").find(m)?.groupValues?.get(1)?.toDoubleOrNull()
+                    val waitMs = (((asked ?: 12.0).coerceIn(3.0, 40.0)) * 1000).toLong() + 1000L
+                    Thread.sleep(waitMs)
                     continue
                 }
                 if (e.code == 503 || m.contains("high demand") || m.contains("overloaded") || m.contains("try again")) {
@@ -80,7 +93,10 @@ object GeminiTts {
             }
         }
         if ((last as? HttpException)?.code == 429) {
-            throw IOException("Gemini voice limit reached for now (free quota). Wait a little, or use ElevenLabs / Phone voice.")
+            throw IOException(
+                "Gemini voice is busy right now (free limit). Wait a minute and try again, " +
+                    "or use ElevenLabs / Phone voice."
+            )
         }
         if (last != null && last !is HttpException && isNetworkError(last!!)) {
             throw IOException("Could not reach Google Gemini. Check your internet and try again, or pick Phone voice.")
@@ -309,7 +325,22 @@ class VoiceSynth(private val app: Application) {
         report: (String, Float?) -> Unit
     ): List<File> {
         val files = ArrayList<File>()
-        val groups = texts.indices.chunked(5)
+        // One request for the whole narration saves the small free daily quota (about 10 a day).
+        // Only a very long narration is split into two or more requests.
+        val groups = ArrayList<List<Int>>()
+        var curGroup = ArrayList<Int>()
+        var curChars = 0
+        for (i in texts.indices) {
+            val len = texts[i].length + 2
+            if (curGroup.isNotEmpty() && curChars + len > 3500) {
+                groups.add(curGroup)
+                curGroup = ArrayList()
+                curChars = 0
+            }
+            curGroup.add(i)
+            curChars += len
+        }
+        if (curGroup.isNotEmpty()) groups.add(curGroup)
         for ((gi, group) in groups.withIndex()) {
             report("Recording the narration (${gi + 1} of ${groups.size})", gi.toFloat() / groups.size)
             // Send only the narration. Gemini sometimes reads instruction words (like

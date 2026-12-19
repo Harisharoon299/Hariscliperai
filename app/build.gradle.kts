@@ -11,8 +11,8 @@ android {
         applicationId = "com.haris.clipai"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.12.1"
+        versionCode = 3
+        versionName = "0.12.2"
 
         ndk { abiFilters += "arm64-v8a" }
     }

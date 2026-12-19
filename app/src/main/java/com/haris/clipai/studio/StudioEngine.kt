@@ -375,13 +375,14 @@ class StudioEngine(
                 val durMs = s.durMs
                 val effects = mutableListOf<Effect>()
                 effects += Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+                // Media3 gives every scene the time from the start of the whole video.
                 effects += MatrixTransformation { tUs ->
-                    val p = (tUs / 1000f / durMs).coerceIn(0f, 1f)
+                    val p = ((tUs / 1000f - s.offsetMs) / durMs).coerceIn(0f, 1f)
                     val z = 1f + 0.12f * p
                     Matrix().apply { setScale(z, z) }
                 }
                 val overlays = mutableListOf<TextureOverlay>(
-                    CaptionOverlay(renderer, s.offsetMs, 1f, style().positionY)
+                    CaptionOverlay(renderer, 0L, 1f, style().positionY)
                 )
                 if (idx == 0) overlays.add(hookOverlay)
                 effects += OverlayEffect(ImmutableList.copyOf(overlays))

@@ -91,11 +91,14 @@ class FadeOverlay(
     private val black: Bitmap,
     private val blank: Bitmap,
     private val durMs: Long,
+    // Media3 gives every scene the time from the start of the whole video, not from the
+    // start of the scene. startMs is where this scene begins.
+    private val startMs: Long = 0L,
     private val inMs: Long = 250L,
     private val outMs: Long = 150L
 ) : BitmapOverlay() {
     private fun alpha(tUs: Long): Float {
-        val t = tUs / 1000f
+        val t = tUs / 1000f - startMs
         val a = when {
             t < inMs -> 1f - t / inMs
             t > durMs - outMs -> (t - (durMs - outMs)) / outMs
@@ -1092,7 +1095,7 @@ class ShortsEngine(
             effects += Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
             val variant = idx % 4
             effects += MatrixTransformation { tUs ->
-                val prog = (tUs / 1000f / dur).coerceIn(0f, 1f)
+                val prog = ((tUs / 1000f - offsets[idx]) / dur).coerceIn(0f, 1f)
                 val m = Matrix()
                 when (variant) {
                     0 -> {
@@ -1114,8 +1117,9 @@ class ShortsEngine(
                 }
                 m
             }
-            val overlays = mutableListOf<TextureOverlay>(FadeOverlay(black, blank, dur))
-            if (renderer != null) overlays.add(CaptionOverlay(renderer, offsets[idx], 1f, capStyle.positionY))
+            val overlays = mutableListOf<TextureOverlay>(FadeOverlay(black, blank, dur, offsets[idx]))
+            // Caption times are already from the start of the video, so no extra offset is added.
+            if (renderer != null) overlays.add(CaptionOverlay(renderer, 0L, 1f, capStyle.positionY))
             if (idx == 0 && p.hook.isNotBlank()) overlays.add(hookOverlay)
             effects += OverlayEffect(ImmutableList.copyOf(overlays))
 

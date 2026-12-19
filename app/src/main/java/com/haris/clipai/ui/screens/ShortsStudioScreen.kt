@@ -431,9 +431,15 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                         onValueChange = { vm.upsertShort(p.copy(voiceSpeed = it)) },
                         colors = SliderDefaults.colors(thumbColor = Neon, activeTrackColor = Neon, inactiveTrackColor = NeonDim)
                     )
-                    if (p.engine == VoiceEngine.GEMINI && cfg.geminiKey.isBlank()) {
-                        Text("Add your free Gemini key in Settings for natural voices.", color = Danger,
-                            style = MaterialTheme.typography.labelMedium)
+                    if (p.engine == VoiceEngine.GEMINI) {
+                        if (cfg.geminiKey.isBlank()) {
+                            Text("Add your free Gemini key in Settings for natural voices.", color = Danger,
+                                style = MaterialTheme.typography.labelMedium)
+                        } else {
+                            Text("Free Gemini voice: about 10 videos a day, 1 request per video. " +
+                                "For the most human voice with no daily limit, add a free ElevenLabs key in Settings.",
+                                color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                     if (p.engine == VoiceEngine.ELEVEN) {
                         if (cfg.elevenKey.isBlank()) {
