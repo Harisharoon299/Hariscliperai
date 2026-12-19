@@ -241,7 +241,7 @@ class ShortsEngine(
             "true; never invent quotes, statistics or religious rulings. Reply ONLY JSON: {\"title\": \"max 70 chars\", " +
             "\"hook\": \"max 6 words for on-screen text\", \"description\": \"2 short lines then hashtags\", " +
             "\"tags\": [\"10 to 15 lowercase tags\"], \"scenes\": [{\"text\": \"the spoken words of this scene\", " +
-            "\"visual\": \"3 to 6 English words describing one concrete picture\"}]}"
+            "\"visual\": \"10 to 16 English words: the exact picture for this scene, showing the same person, action, place and objects as the spoken words\"}]}"
         var prompt = basePrompt
         var best: org.json.JSONObject? = null
         var bestScenes: List<ShortScene> = emptyList()
@@ -283,7 +283,7 @@ class ShortsEngine(
                 "rulings. Reply ONLY JSON: {\"title\": \"max 70 chars\", \"hook\": \"max 6 words for on-screen text\", " +
                 "\"description\": \"2 short lines then hashtags\", \"tags\": [\"10 to 15 lowercase tags\"], " +
                 "\"beats\": [{\"point\": \"one English sentence: what this scene covers\", " +
-                "\"visual\": \"3 to 6 English words describing one concrete picture\"}]}"
+                "\"visual\": \"10 to 16 English words: the exact picture for this scene, showing the same person, action, place and objects as the scene\"}]}"
         )
         val arr = outline.getJSONArray("beats")
         val points = (0 until arr.length()).map {
@@ -444,6 +444,10 @@ class ShortsEngine(
         })
         latest = start
         onUpdate(start)
+        // Write one clear English picture description for each scene from its spoken line,
+        // so the AI picture shows the same people, action and place as the text.
+        report(p, Stage.FOOTAGE, "Writing picture descriptions", 0f)
+        val visuals = sceneVisuals(p, cfg)
         val out = arrayOfNulls<ShortScene>(n)
         val missing = java.util.Collections.synchronizedList(ArrayList<Int>())
         coroutineScope {
@@ -453,7 +457,7 @@ class ShortsEngine(
                         sc
                     } else {
                         val media = try {
-                            sem.withPermit { fetchMedia(p, sc, i, estimateMs(sc.text), dir, cfg, ctx) }
+                            sem.withPermit { fetchMedia(p, sc, visuals[i], i, estimateMs(sc.text), dir, cfg, ctx) }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -497,6 +501,39 @@ class ShortsEngine(
         return merged
     }
 
+    /** One AI call: turns every scene's spoken line into a detailed English picture prompt. */
+    private suspend fun sceneVisuals(p: ShortProject, cfg: Integrations): List<String> {
+        val fallback = p.scenes.map { it.visual.replace(Regex("\\s+"), " ").trim().ifBlank { p.topic } }
+        if (p.scenes.isEmpty() || !AiWriter.available(cfg)) return fallback
+        try {
+            val lines = p.scenes.mapIndexed { i, sc ->
+                val text = sc.text.replace(Regex("\\s+"), " ").trim().take(300)
+                "${i + 1}. Spoken line: $text | Note: ${sc.visual}"
+            }.joinToString("\n")
+            val prompt = "You write prompts for an AI image generator for a YouTube Shorts video. " +
+                "Story topic: ${p.topic}. Tone: ${p.tone.hint}. Narration language: ${p.language.promptName}.\n" +
+                "For each scene below write ONE English picture prompt of 18 to 30 words that shows exactly what the spoken " +
+                "line says: the same people, their action, the place and the important objects. Describe each main person's " +
+                "age, clothes and look the same way in every scene so the character stays the same. " +
+                "Make it a concrete cinematic vertical photo description. Never ask for any text, letters, captions, " +
+                "subtitles, logos or watermarks in the picture. Do not mention 'scene' or 'video'. " +
+                "If a line is only a question or comment, show the matching story moment.\n" +
+                "Scenes:\n$lines\n" +
+                "Reply ONLY JSON: {\"prompts\": [\"prompt for scene 1\", \"prompt for scene 2\", ...]} " +
+                "with exactly ${p.scenes.size} items."
+            val j = gem(cfg, prompt)
+            val arr = j.optJSONArray("prompts") ?: return fallback
+            return p.scenes.indices.map { i ->
+                val v = if (i < arr.length()) arr.optString(i).replace(Regex("\\s+"), " ").trim() else ""
+                if (v.length in 12..600) v else fallback[i]
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return fallback
+        }
+    }
+
     private fun cleanQuery(text: String, fallback: String): String {
         val words = text.replace(Regex("[^\\p{L}\\p{N}\\s]"), " ").split(Regex("\\s+")).filter { it.isNotBlank() }
         return words.take(5).joinToString(" ").ifBlank { fallback }
@@ -505,6 +542,7 @@ class ShortsEngine(
     private suspend fun fetchMedia(
         p: ShortProject,
         sc: ShortScene,
+        visualPrompt: String,
         i: Int,
         estMs: Long,
         dir: File,
@@ -523,7 +561,7 @@ class ShortsEngine(
         }
         for (src in order) {
             val m = when (src) {
-                "ai" -> aiImage(p, sc, i, dir, cfg.pollinationsKey)
+                "ai" -> aiImage(p, sc, visualPrompt, i, dir, cfg.pollinationsKey)
                 "stock" -> stockVideo(query, estMs, i, dir, cfg)
                 "web" -> webVideo(query, estMs, dir, ctx)
                 "library" -> libraryVideo(estMs)
@@ -580,8 +618,8 @@ class ShortsEngine(
      * Draws a new picture for one scene with a free AI image service.
      * The prompt uses the scene's spoken text and its visual note, so the picture shows that moment.
      */
-    private suspend fun aiImage(p: ShortProject, sc: ShortScene, i: Int, dir: File, key: String): SceneMedia? {
-        val visual = sc.visual.replace(Regex("\\s+"), " ").trim().ifBlank { p.topic.trim() }
+    private suspend fun aiImage(p: ShortProject, sc: ShortScene, visualPrompt: String, i: Int, dir: File, key: String): SceneMedia? {
+        val visual = visualPrompt.replace(Regex("\\s+"), " ").trim().ifBlank { p.topic.trim() }
         val sceneText = sc.text.replace(Regex("\\s+"), " ").trim()
             .replace(Regex("^(ending text|ending|outro)\\s*:?\\s*", RegexOption.IGNORE_CASE), "")
             .ifBlank { visual }
@@ -600,8 +638,8 @@ class ShortsEngine(
         } else ""
         val prompt = buildString {
             append("Cinematic realistic vertical photograph, 9:16 portrait. ")
-            append("Main subject of the picture: $visual. ")
-            append("The picture must show this exact moment of the story: $sceneText. ")
+            append("Show this exact scene: $visual. ")
+            append("It must match this moment of the story: $sceneText. ")
             if (topic.isNotEmpty()) append("Story topic: $topic. ")
             append("$mood Professional photography, rich colours, dramatic lighting, sharp focus, high detail. ")
             append("Do not put any text, letters, words, captions, subtitles, watermark, logo or border in the image.")
