@@ -20,6 +20,25 @@ import kotlin.math.abs
 
 private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
+/** True when the request failed because the internet/DNS was not reachable (not an API error). */
+internal fun isNetworkError(e: Throwable): Boolean {
+    var c: Throwable? = e
+    var depth = 0
+    while (c != null && depth < 6) {
+        if (c is java.net.UnknownHostException || c is java.net.ConnectException ||
+            c is java.net.NoRouteToHostException || c is java.net.SocketTimeoutException
+        ) return true
+        val m = (c.message ?: "").lowercase()
+        if (m.contains("unable to resolve host") || m.contains("no address associated with hostname") ||
+            m.contains("failed to connect") || m.contains("network is unreachable") ||
+            m.contains("timed out") || m.contains("could not reach")
+        ) return true
+        c = c.cause
+        depth++
+    }
+    return false
+}
+
 fun audioDurationMs(file: File): Long {
     val r = MediaMetadataRetriever()
     return try {
@@ -53,10 +72,18 @@ object GeminiTts {
                     continue
                 }
                 throw e
+            } catch (e: IOException) {
+                last = e
+                // DNS or connection can fail for a second when the network changes. Try again.
+                if (!isNetworkError(e)) throw e
+                Thread.sleep(2000L * (attempt + 1))
             }
         }
         if ((last as? HttpException)?.code == 429) {
             throw IOException("Gemini voice limit reached for now (free quota). Wait a little, or use ElevenLabs / Phone voice.")
+        }
+        if (last != null && last !is HttpException && isNetworkError(last!!)) {
+            throw IOException("Could not reach Google Gemini. Check your internet and try again, or pick Phone voice.")
         }
         throw last ?: IOException("Gemini voice is busy. Try again in a minute.")
     }
@@ -274,6 +301,38 @@ class VoiceSynth(private val app: Application) {
         return null
     }
 
+    private suspend fun geminiScenes(
+        p: ShortProject,
+        cfg: Integrations,
+        texts: List<String>,
+        dir: File,
+        report: (String, Float?) -> Unit
+    ): List<File> {
+        val files = ArrayList<File>()
+        val groups = texts.indices.chunked(5)
+        for ((gi, group) in groups.withIndex()) {
+            report("Recording the narration (${gi + 1} of ${groups.size})", gi.toFloat() / groups.size)
+            // Send only the narration. Gemini sometimes reads instruction words (like
+            // "deep male voice" or "Pakistani accent") aloud when they are in the prompt.
+            // The voice character comes from the chosen voice name, and the speed is
+            // applied to the audio afterwards.
+            val prompt = group.joinToString("\n\n") { texts[it] }
+            val (rawPcm, rate) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                GeminiTts.synth(cfg.geminiKey, p.voiceType.geminiVoice, prompt)
+            }
+            val pcm = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                Wav.stretch(rawPcm, rate, p.voiceSpeed)
+            }
+            val parts = Wav.splitAtPauses(pcm, rate, group.map { texts[it].length.coerceAtLeast(1) })
+            group.forEachIndexed { k, sceneIdx ->
+                val f = File(dir, "voice_$sceneIdx.wav")
+                Wav.write(f, parts[k], rate)
+                files.add(f)
+            }
+        }
+        return files
+    }
+
     suspend fun synthScenes(
         p: ShortProject,
         cfg: Integrations,
@@ -284,29 +343,31 @@ class VoiceSynth(private val app: Application) {
         when (p.engine) {
             VoiceEngine.GEMINI -> {
                 if (cfg.geminiKey.isBlank()) throw IOException("Add your free Gemini key in Settings to use Gemini voices.")
-                val files = ArrayList<File>()
-                val groups = texts.indices.chunked(5)
-                for ((gi, group) in groups.withIndex()) {
-                    report("Recording the narration (${gi + 1} of ${groups.size})", gi.toFloat() / groups.size)
-                    // Send only the narration. Gemini sometimes reads instruction words (like
-                    // "deep male voice" or "Pakistani accent") aloud when they are in the prompt.
-                    // The voice character comes from the chosen voice name, and the speed is
-                    // applied to the audio afterwards.
-                    val prompt = group.joinToString("\n\n") { texts[it] }
-                    val (rawPcm, rate) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        GeminiTts.synth(cfg.geminiKey, p.voiceType.geminiVoice, prompt)
+                try {
+                    return geminiScenes(p, cfg, texts, dir, report)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!isNetworkError(e)) throw e
+                    // Google could not be reached (no internet, DNS problem or blocked network).
+                    // The phone voice works offline, so the voiceover still finishes.
+                    report("Google Gemini is not reachable. Using the phone voice instead.", 0f)
+                    val t = TtsSynth(app)
+                    val err = t.init(p.language.locale())
+                    if (err != null) {
+                        throw IOException(
+                            "Could not reach Google Gemini. Check your internet connection and try again, " +
+                                "or pick Phone voice. ($err)"
+                        )
                     }
-                    val pcm = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        Wav.stretch(rawPcm, rate, p.voiceSpeed)
-                    }
-                    val parts = Wav.splitAtPauses(pcm, rate, group.map { texts[it].length.coerceAtLeast(1) })
-                    group.forEachIndexed { k, sceneIdx ->
-                        val f = File(dir, "voice_$sceneIdx.wav")
-                        Wav.write(f, parts[k], rate)
-                        files.add(f)
+                    phone = t
+                    return texts.mapIndexed { i, text ->
+                        report("Recording voice ${i + 1} of ${texts.size} (phone voice)", i.toFloat() / texts.size)
+                        val f = File(dir, "voice_$i.wav")
+                        t.synthesize(text, f)
+                        f
                     }
                 }
-                return files
             }
             VoiceEngine.ELEVEN -> {
                 if (cfg.elevenKey.isBlank()) throw IOException("Add your ElevenLabs key in Settings to use ElevenLabs voices.")
