@@ -111,6 +111,9 @@ class FadeOverlay(
         OverlaySettings.Builder().setAlphaScale(alpha(presentationTimeUs)).build()
 }
 
+/** A stage that saved part of its work before it failed. Carries the newest project state. */
+class PartialProjectFailure(val project: ShortProject, message: String) : IOException(message)
+
 /**
  * Runs the five production stages one by one. Every stage saves its result, so a failed stage
  * can be retried without losing what is already finished.
@@ -130,6 +133,7 @@ class ShortsEngine(
     private val handler = Handler(Looper.getMainLooper())
     private val aiGate = Mutex()
     private var aiLastAt = 0L
+    @Volatile private var latest: ShortProject? = null
 
     private fun report(p: ShortProject, stage: Stage, text: String, progress: Float?) {
         _state.value = RunState.Running(p.id, stage, text, progress)
@@ -150,6 +154,7 @@ class ShortsEngine(
         if (_state.value is RunState.Running) return
         job = scope.launch {
             var p = start
+            latest = start
             val fast = stages.contains(Stage.EDIT) && stages.contains(Stage.SUBTITLES)
             try {
                 for (st in stages) {
@@ -174,17 +179,19 @@ class ShortsEngine(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        p = p.copy(
-                            status = p.status + (st to StageStatus.FAILED),
-                            errors = p.errors + (st to (e.message ?: e.javaClass.simpleName))
+                        val base = (e as? PartialProjectFailure)?.project ?: latest ?: p
+                        p = base.copy(
+                            status = base.status + (st to StageStatus.FAILED),
+                            errors = base.errors + (st to (e.message ?: e.javaClass.simpleName))
                         )
                         onUpdate(p)
                         break
                     }
                 }
             } catch (e: CancellationException) {
-                val reset = p.status.mapValues { if (it.value == StageStatus.PROCESSING) StageStatus.PENDING else it.value }
-                onUpdate(p.copy(status = reset))
+                val base = latest ?: p
+                val reset = base.status.mapValues { if (it.value == StageStatus.PROCESSING) StageStatus.PENDING else it.value }
+                onUpdate(base.copy(status = reset))
                 throw e
             } finally {
                 _state.value = RunState.Idle
@@ -430,29 +437,64 @@ class ShortsEngine(
         val sem = Semaphore(3)
         val n = p.scenes.size
         val ready = AtomicInteger(0)
-        val out: List<ShortScene> = coroutineScope {
+        // Clear the old footage of unlocked scenes at once. Saved cards from an older run
+        // must not stay on screen while the new pictures are made one by one.
+        val start = p.copy(scenes = p.scenes.map { sc ->
+            if (sc.locked && sc.media != null) sc else sc.copy(media = null, voice = null, durMs = 0L)
+        })
+        latest = start
+        onUpdate(start)
+        val out = arrayOfNulls<ShortScene>(n)
+        val missing = java.util.Collections.synchronizedList(ArrayList<Int>())
+        coroutineScope {
             p.scenes.mapIndexed { i, sc ->
                 async {
-                    val done = {
-                        val count = ready.incrementAndGet()
-                        report(p, Stage.FOOTAGE, "Scene $count of $n ready", count.toFloat() / n)
-                    }
-                    if (sc.locked && sc.media != null) {
-                        done()
+                    val result = if (sc.locked && sc.media != null) {
                         sc
                     } else {
-                        val media = sem.withPermit { fetchMedia(p, sc, i, estimateMs(sc.text), dir, cfg, ctx) }
-                            ?: throw IOException(
-                                "Could not get footage for scene ${i + 1}. Import a longer video from your phone, " +
-                                    "or choose another footage option."
-                            )
-                        done()
-                        sc.copy(media = media, voice = null, durMs = 0L)
+                        val media = try {
+                            sem.withPermit { fetchMedia(p, sc, i, estimateMs(sc.text), dir, cfg, ctx) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null
+                        }
+                        if (media == null) {
+                            missing.add(i)
+                            start.scenes[i]
+                        } else {
+                            start.scenes[i].copy(media = media, voice = null, durMs = 0L)
+                        }
                     }
+                    out[i] = result
+                    // Save every finished scene right away, so the user sees each picture appear.
+                    synchronized(this@ShortsEngine) {
+                        val snapshot = p.copy(
+                            scenes = start.scenes.mapIndexed { k, s -> out[k] ?: s },
+                            credits = ctx.creditsList()
+                        )
+                        latest = snapshot
+                        onUpdate(snapshot)
+                    }
+                    val count = ready.incrementAndGet()
+                    report(p, Stage.FOOTAGE, "Scene $count of $n ready", count.toFloat() / n)
+                    result
                 }
             }.awaitAll()
         }
-        return p.copy(scenes = out, credits = ctx.creditsList())
+        val merged = p.copy(
+            scenes = out.mapIndexed { i, s -> s ?: start.scenes[i] },
+            credits = ctx.creditsList()
+        )
+        latest = merged
+        if (missing.isNotEmpty()) {
+            val list = missing.sorted().joinToString(", ") { (it + 1).toString() }
+            throw PartialProjectFailure(
+                merged,
+                "Could not make pictures for scene $list. Check your internet connection and tap Retry."
+            )
+        }
+        return merged
     }
 
     private fun cleanQuery(text: String, fallback: String): String {
