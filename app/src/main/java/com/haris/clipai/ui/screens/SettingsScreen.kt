@@ -127,11 +127,12 @@ fun SettingsScreen(vm: AppViewModel) {
             var groqM by remember(cfg) { mutableStateOf(cfg.groqModel) }
             var oai by remember(cfg) { mutableStateOf(cfg.openaiKey) }
             var oaiM by remember(cfg) { mutableStateOf(cfg.openaiModel) }
+            var poll by remember(cfg) { mutableStateOf(cfg.pollinationsKey) }
             AppCard(Modifier.fillMaxWidth()) {
                 Text("Integrations (optional, free)", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Paste your own free keys. They stay on this phone. They are sent only to the services you use: " +
-                        "YouTube/Google, Twitch, Gemini, Pexels, Pixabay, ElevenLabs, Groq and OpenAI.",
+                        "YouTube/Google, Twitch, Gemini, Pexels, Pixabay, ElevenLabs, Groq, OpenAI and Pollinations.",
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(8.dp))
@@ -150,6 +151,7 @@ fun SettingsScreen(vm: AppViewModel) {
                 KeyField("Groq model name", groqM) { groqM = it }
                 KeyField("OpenAI / ChatGPT API key (paid, optional)", oai) { oai = it }
                 KeyField("OpenAI model name", oaiM) { oaiM = it }
+                KeyField("Pollinations API key (optional, makes AI scene pictures faster)", poll) { poll = it }
                 Spacer(Modifier.height(8.dp))
                 NeonButton("Save keys", Modifier.fillMaxWidth()) {
                     vm.setIntegrations(
@@ -168,7 +170,8 @@ fun SettingsScreen(vm: AppViewModel) {
                             groqKey = groq.trim(),
                             groqModel = groqM.trim().ifBlank { "llama-3.3-70b-versatile" },
                             openaiKey = oai.trim(),
-                            openaiModel = oaiM.trim().ifBlank { "gpt-4o-mini" }
+                            openaiModel = oaiM.trim().ifBlank { "gpt-4o-mini" },
+                            pollinationsKey = poll.trim()
                         )
                     )
                 }

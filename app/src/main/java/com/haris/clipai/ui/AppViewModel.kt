@@ -260,7 +260,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         groqKey = prefs.getString("ig_groq", "") ?: "",
         groqModel = prefs.getString("ig_groqm", "llama-3.3-70b-versatile") ?: "llama-3.3-70b-versatile",
         openaiKey = prefs.getString("ig_oai", "") ?: "",
-        openaiModel = prefs.getString("ig_oaim", "gpt-4o-mini") ?: "gpt-4o-mini"
+        openaiModel = prefs.getString("ig_oaim", "gpt-4o-mini") ?: "gpt-4o-mini",
+        pollinationsKey = prefs.getString("ig_poll", "") ?: ""
     )
 
     fun setIntegrations(i: Integrations) {
@@ -282,6 +283,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .putString("ig_groqm", i.groqModel)
             .putString("ig_oai", i.openaiKey)
             .putString("ig_oaim", i.openaiModel)
+            .putString("ig_poll", i.pollinationsKey)
             .apply()
         _integrations.value = i
     }

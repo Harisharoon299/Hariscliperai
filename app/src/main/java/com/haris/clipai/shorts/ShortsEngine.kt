@@ -59,7 +59,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -126,6 +128,8 @@ class ShortsEngine(
     val state: StateFlow<RunState> = _state.asStateFlow()
     private var job: Job? = null
     private val handler = Handler(Looper.getMainLooper())
+    private val aiGate = Mutex()
+    private var aiLastAt = 0L
 
     private fun report(p: ShortProject, stage: Stage, text: String, progress: Float?) {
         _state.value = RunState.Running(p.id, stage, text, progress)
@@ -477,11 +481,11 @@ class ShortsEngine(
         }
         for (src in order) {
             val m = when (src) {
-                "ai" -> aiImage(p, sc, i, dir)
+                "ai" -> aiImage(p, sc, i, dir, cfg.pollinationsKey)
                 "stock" -> stockVideo(query, estMs, i, dir, cfg)
                 "web" -> webVideo(query, estMs, dir, ctx)
                 "library" -> libraryVideo(estMs)
-                else -> localCard(query, i, dir)
+                else -> localCard(i, dir)
             }
             if (m != null) return m
         }
@@ -534,43 +538,119 @@ class ShortsEngine(
      * Draws a new picture for one scene with a free AI image service.
      * The prompt uses the scene's spoken text and its visual note, so the picture shows that moment.
      */
-    private suspend fun aiImage(p: ShortProject, sc: ShortScene, i: Int, dir: File): SceneMedia? {
+    private suspend fun aiImage(p: ShortProject, sc: ShortScene, i: Int, dir: File, key: String): SceneMedia? {
         val visual = sc.visual.replace(Regex("\\s+"), " ").trim().ifBlank { p.topic.trim() }
-        val sceneText = sc.text.replace(Regex("\\s+"), " ").trim().take(240)
+        val sceneText = sc.text.replace(Regex("\\s+"), " ").trim()
+            .replace(Regex("^(ending text|ending|outro)\\s*:?\\s*", RegexOption.IGNORE_CASE), "")
+            .ifBlank { visual }
+            .take(240)
         val topic = p.topic.replace(Regex("\\s+"), " ").trim().take(120)
+        val mood = when (p.tone) {
+            Tone.EMOTIONAL -> "Emotional, touching, heartfelt mood."
+            Tone.DOCUMENTARY -> "Realistic documentary mood."
+            Tone.ISLAMIC -> "Peaceful, respectful atmosphere."
+            Tone.MOTIVATIONAL -> "Inspiring, bright, hopeful mood."
+            Tone.STORYTELLING -> "Gripping, suspenseful cinematic storytelling mood."
+            Tone.EDUCATIONAL -> "Clear, bright, interesting mood."
+        }
         val safe = if (p.tone == Tone.ISLAMIC) {
             " No people, no human faces, no depiction of prophets; show peaceful scenery or architecture only."
         } else ""
         val prompt = buildString {
-            append("A realistic vertical photograph for a YouTube Short. Main subject: $visual. ")
-            if (topic.isNotEmpty()) append("Topic: $topic. ")
-            append("Show exactly this moment of the story: $sceneText. ")
-            append("Cinematic lighting, rich colours, sharp focus, high detail, portrait 9:16. ")
-            append("No text, no letters, no words, no captions, no watermark, no logo, no border.")
+            append("Cinematic realistic vertical photograph, 9:16 portrait. ")
+            append("Main subject of the picture: $visual. ")
+            append("The picture must show this exact moment of the story: $sceneText. ")
+            if (topic.isNotEmpty()) append("Story topic: $topic. ")
+            append("$mood Professional photography, rich colours, dramatic lighting, sharp focus, high detail. ")
+            append("Do not put any text, letters, words, captions, subtitles, watermark, logo or border in the image.")
             append(safe)
         }
         val f = File(dir, "img_$i.jpg")
-        for (attempt in 0 until 4) {
+        for (attempt in 0 until 7) {
             // A new seed on every try gives a fresh picture if the service was busy.
-            val url = "https://image.pollinations.ai/prompt/" + URLEncoder.encode(prompt, "UTF-8") +
-                "?width=720&height=1280&model=flux&nologo=true&referrer=harisclipai&seed=" + Random.nextInt(1_000_000)
-            try {
-                withContext(Dispatchers.IO) { downloadFile(url, f, 90_000) { isActive } }
+            val seed = Random.nextInt(1_000_000)
+            val encPrompt = URLEncoder.encode(prompt, "UTF-8")
+            val url = if (key.isNotBlank()) {
+                "https://gen.pollinations.ai/image/$encPrompt?width=720&height=1280&model=flux&nologo=true&seed=$seed"
+            } else {
+                "https://image.pollinations.ai/prompt/$encPrompt?width=720&height=1280&model=flux&nologo=true&referrer=harisclipai&seed=$seed"
+            }
+            val waitMs = aiGate.withLock {
+                // The free image service allows only one picture every 45 seconds from one network.
+                // Requests go one by one with a small gap, so no scene falls back to a text card.
+                if (key.isBlank() && aiLastAt > 0L) {
+                    val gap = 47_000L - (System.currentTimeMillis() - aiLastAt)
+                    if (gap > 0L) delay(gap)
+                }
+                aiLastAt = System.currentTimeMillis()
+                withContext(Dispatchers.IO) { aiFetch(url, f, key) { isActive } }
+            }
+            if (waitMs == null) {
                 val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(f.absolutePath, b)
                 if (b.outWidth > 0 && b.outHeight > 0 && f.length() > 2000L) {
                     return SceneMedia(MediaKind.IMAGE, f.absolutePath)
                 }
                 f.delete()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // the free service is sometimes busy: wait and try again
+                delay(4000L)
+            } else {
                 f.delete()
+                delay(waitMs)
             }
-            delay(2500L * (attempt + 1))
         }
         return null
+    }
+
+    /** Downloads one AI picture. Returns null on success, or how long to wait before the next try. */
+    private fun aiFetch(url: String, dest: File, key: String, isActive: () -> Boolean): Long? {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 20_000
+        conn.readTimeout = 150_000
+        conn.setRequestProperty("User-Agent", "HarisClipAI/1.0")
+        conn.setRequestProperty("Accept", "image/*")
+        if (key.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer $key")
+        return try {
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val type = conn.contentType ?: ""
+                if (!type.startsWith("image/")) {
+                    conn.inputStream?.close()
+                    6000L
+                } else {
+                    conn.inputStream.use { input ->
+                        dest.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                if (!isActive()) throw CancellationException("cancelled")
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > 25L * 1024 * 1024) break
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    null
+                }
+            } else {
+                val body = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                val secs = conn.getHeaderField("retry-after")?.trim()?.toLongOrNull()
+                    ?: Regex("retry after (\\d+)", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.toLongOrNull()
+                when (code) {
+                    402, 429 -> ((secs ?: 45L).coerceIn(1L, 70L)) * 1000L + 2000L
+                    in 500..599 -> 8000L
+                    else -> 6000L
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            // Network hiccup or timeout: wait and try again.
+            6000L
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private suspend fun stockVideo(visual: String, estMs: Long, i: Int, dir: File, cfg: Integrations): SceneMedia? {
@@ -599,8 +679,8 @@ class ShortsEngine(
         }
     }
 
-    /** Last resort that needs no internet: a coloured card with the scene's idea written on it. */
-    private fun localCard(text: String, i: Int, dir: File): SceneMedia? {
+    /** Last resort that needs no internet: a clean coloured picture with no text on it. */
+    private fun localCard(i: Int, dir: File): SceneMedia? {
         return try {
             val w = 1080
             val h = 1920
@@ -617,18 +697,6 @@ class ShortsEngine(
             val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x2239FF14 }
             c.drawCircle(w * 0.2f, h * 0.25f, 320f, glow)
             c.drawCircle(w * 0.85f, h * 0.7f, 420f, glow)
-            val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 92f
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                setShadowLayer(8f, 0f, 4f, Color.BLACK)
-            }
-            val layout = StaticLayout.Builder.obtain(text, 0, text.length, tp, w - 200)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
-            c.save()
-            c.translate(100f, (h - layout.height) / 2f)
-            layout.draw(c)
-            c.restore()
             val f = File(dir, "card_$i.jpg")
             f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
             SceneMedia(MediaKind.IMAGE, f.absolutePath)
