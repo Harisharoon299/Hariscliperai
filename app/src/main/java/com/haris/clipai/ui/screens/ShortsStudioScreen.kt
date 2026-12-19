@@ -387,7 +387,7 @@ fun ShortsStudioScreen(vm: AppViewModel, onBack: () -> Unit, onUpload: () -> Uni
                             color = TextSecondary, style = MaterialTheme.typography.labelMedium)
                     }
                     if (p.footage == FootageMode.AI_IMAGES) {
-                        Text("Every scene gets its own AI picture made from the scene text and visual, then animated with zoom and pan. Free, no key.",
+                        Text("Every scene gets its own AI picture made from the scene text and visual, then animated with zoom and pan. Free, no key. Add a free Pollinations key in Settings to make the pictures faster.",
                             color = TextSecondary, style = MaterialTheme.typography.labelMedium)
                     }
                     if (p.footage == FootageMode.STOCK && cfg.pexelsKey.isBlank() && cfg.pixabayKey.isBlank()) {

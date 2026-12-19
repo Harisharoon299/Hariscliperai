@@ -136,6 +136,7 @@ fun SettingsScreen(vm: AppViewModel) {
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(8.dp))
+                KeyField("Pollinations API key (optional, makes AI scene pictures faster)", poll) { poll = it }
                 KeyField("YouTube Data API key (trending)", yt) { yt = it }
                 KeyField("Trending region code (US, PK, IN…)", region) { region = it }
                 KeyField("Twitch Client ID (trending)", tid) { tid = it }
@@ -151,7 +152,6 @@ fun SettingsScreen(vm: AppViewModel) {
                 KeyField("Groq model name", groqM) { groqM = it }
                 KeyField("OpenAI / ChatGPT API key (paid, optional)", oai) { oai = it }
                 KeyField("OpenAI model name", oaiM) { oaiM = it }
-                KeyField("Pollinations API key (optional, makes AI scene pictures faster)", poll) { poll = it }
                 Spacer(Modifier.height(8.dp))
                 NeonButton("Save keys", Modifier.fillMaxWidth()) {
                     vm.setIntegrations(
