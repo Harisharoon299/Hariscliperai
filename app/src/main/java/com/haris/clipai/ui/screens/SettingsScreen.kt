@@ -130,7 +130,8 @@ fun SettingsScreen(vm: AppViewModel) {
             AppCard(Modifier.fillMaxWidth()) {
                 Text("Integrations (optional, free)", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Paste your own free keys. They stay on this phone and are only sent to YouTube, Google and Twitch.",
+                    "Paste your own free keys. They stay on this phone. They are sent only to the services you use: " +
+                        "YouTube/Google, Twitch, Gemini, Pexels, Pixabay, ElevenLabs, Groq and OpenAI.",
                     color = TextSecondary, style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(Modifier.height(8.dp))

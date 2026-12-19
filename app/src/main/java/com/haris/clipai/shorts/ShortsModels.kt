@@ -7,7 +7,7 @@ import org.json.JSONObject
 import java.io.File
 
 enum class Stage(val label: String) {
-    SCRIPT("AI SCRIPT"),
+    SCRIPT("SCRIPT"),
     FOOTAGE("FOOTAGE & VISUALS"),
     VOICE("AI VOICEOVER"),
     EDIT("VIDEO EDITING"),
@@ -108,6 +108,47 @@ data class ShortProject(
 
 /** Best posting time. [fromChannel] is true only when it was worked out from the channel's own videos. */
 data class SuggestedTime(val hour: Int, val minute: Int, val fromChannel: Boolean)
+
+/** Splits a pasted manual script into scenes: one per line, or per paragraph. Long lines are cut into pairs of sentences. */
+fun manualScenes(raw: String): List<ShortScene> {
+    val lines = raw.replace("\r\n", "\n").split("\n").map { it.trim() }.filter { it.isNotBlank() }
+    val blocks = ArrayList<String>()
+    for (line in lines) {
+        val sentences = line.split(Regex("(?<=[.!?۔؟])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+        if (sentences.size > 4) sentences.chunked(2).forEach { blocks.add(it.joinToString(" ")) }
+        else blocks.add(line)
+    }
+    return blocks.map { text ->
+        val words = text.split(Regex("\\s+")).count { it.isNotBlank() }
+        val dur = ((words / 2.2) * 1000).toLong().coerceIn(1500L, 15000L)
+        ShortScene(text, text.take(60), durMs = dur)
+    }
+}
+
+/** Replaces the AI script with the user's own pasted text. It counts as approved, so the next steps work at once. */
+fun ShortProject.withManualScript(raw: String, newTitle: String): ShortProject {
+    val scenes = manualScenes(raw)
+    val text = raw.trim()
+    val tagWords = (this.category.lowercase().replace(" ", "") + " " + this.topic.lowercase())
+        .split(Regex("\\s+")).filter { it.length > 2 }.distinct()
+    val tags = this.tags.ifEmpty { (listOf("shorts", "viral") + tagWords).filter { it.isNotBlank() }.distinct() }
+    val st = Stage.values().associateWith { if (it == Stage.SCRIPT) StageStatus.DONE else StageStatus.PENDING }
+    return copy(
+        title = newTitle.trim().ifBlank { this.title.ifBlank { text.take(45) } }.take(95),
+        hook = scenes.firstOrNull()?.text?.take(40).orEmpty(),
+        description = this.description.ifBlank { "Watch till the end!\n\n" + tags.joinToString(" ") { "#$it" } },
+        tags = tags,
+        scenes = scenes,
+        scriptApproved = true,
+        status = st,
+        errors = emptyMap(),
+        editPath = null,
+        finalPath = null,
+        finalSec = 0L,
+        approved = false,
+        credits = emptyList()
+    )
+}
 
 /** Marks [stage] and everything after it as not done, and drops what depended on it. */
 fun ShortProject.resetFrom(stage: Stage): ShortProject {

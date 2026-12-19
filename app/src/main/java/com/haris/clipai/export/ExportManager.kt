@@ -70,6 +70,8 @@ class ExportManager(private val app: Application) {
     private val handler = Handler(Looper.getMainLooper())
     private var transformer: Transformer? = null
     private var tmpFile: File? = null
+    private var pollTask: Runnable? = null
+    private var saving = false
 
     fun start(project: VideoProject, p: ClipParams) {
         if (_state.value is ExportState.Running) return
@@ -181,11 +183,15 @@ class ExportManager(private val app: Application) {
     }
 
     private fun run(outFile: File, name: String, begin: (Transformer) -> Unit) {
+        stopPolling()
+        saving = false
         val t = Transformer.Builder(app)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    stopPolling()
+                    transformer = null
                     saveResult(outFile, name)
                 }
 
@@ -194,6 +200,8 @@ class ExportManager(private val app: Application) {
                     exportResult: ExportResult,
                     exportException: ExportException
                 ) {
+                    stopPolling()
+                    transformer = null
                     outFile.delete()
                     _state.value = ExportState.Failed(
                         "Export failed (${exportException.errorCodeName}). " +
@@ -204,24 +212,32 @@ class ExportManager(private val app: Application) {
             .build()
         transformer = t
         begin(t)
-        pollProgress()
+        pollProgress(t)
     }
 
-    private fun pollProgress() {
+    private fun stopPolling() {
+        pollTask?.let { handler.removeCallbacks(it) }
+        pollTask = null
+    }
+
+    private fun pollProgress(t: Transformer) {
         val holder = ProgressHolder()
-        handler.postDelayed(object : Runnable {
+        val task = object : Runnable {
             override fun run() {
-                val t = transformer ?: return
-                if (_state.value !is ExportState.Running) return
+                // Stop if this export ended, was cancelled, or another export replaced it.
+                if (transformer !== t || _state.value !is ExportState.Running) return
                 if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
                     _state.value = ExportState.Running((holder.progress / 100f).coerceIn(0f, 1f))
                 }
                 handler.postDelayed(this, 300)
             }
-        }, 300)
+        }
+        pollTask = task
+        handler.postDelayed(task, 300)
     }
 
     private fun saveResult(file: File, name: String) {
+        saving = true
         _state.value = ExportState.Running(1f)
         Thread {
             val uri = try {
@@ -231,6 +247,7 @@ class ExportManager(private val app: Application) {
             }
             file.delete()
             handler.post {
+                saving = false
                 _state.value = if (uri != null) ExportState.Done(uri, name)
                 else ExportState.Failed("Export finished but saving to the gallery failed (storage full?)")
             }
@@ -238,9 +255,11 @@ class ExportManager(private val app: Application) {
     }
 
     fun cancel() {
+        stopPolling()
         transformer?.cancel()
         transformer = null
-        tmpFile?.delete()
+        // Do not delete the temp file while the save thread is still copying it.
+        if (!saving) tmpFile?.delete()
         _state.value = ExportState.Idle
     }
 

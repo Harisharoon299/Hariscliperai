@@ -1,20 +1,19 @@
 name: Unzip project
+
+# Old helper workflow. It no longer pushes to main by itself.
+# Run it by hand only. It checks that the archive exists and shows its file list.
 on: workflow_dispatch
 permissions:
-  contents: write
+  contents: read
 jobs:
   unzip:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          unzip -q HarisClipAI-phase1.zip
-          rm HarisClipAI-phase1.zip
-          rm -rf HarisClipAI/.github
-          cp -r HarisClipAI/. .
-          rm -rf HarisClipAI
-          git config user.name "github-actions"
-          git config user.email "actions@github.com"
-          git add -A
-          git commit -m "Unzip Phase 1 project"
-          git push origin HEAD:main
+      - name: Check archive
+        run: |
+          if [ ! -f HarisClipAI-phase1.zip ]; then
+            echo "HarisClipAI-phase1.zip is not in the repo. Nothing to do."
+            exit 0
+          fi
+          unzip -l HarisClipAI-phase1.zip

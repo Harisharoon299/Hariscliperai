@@ -57,6 +57,7 @@ import com.haris.clipai.shorts.SceneMedia
 import com.haris.clipai.shorts.ShortProject
 import com.haris.clipai.shorts.ShortScene
 import com.haris.clipai.shorts.Stage
+import com.haris.clipai.shorts.manualScenes
 import com.haris.clipai.shorts.resetFrom
 import com.haris.clipai.ui.components.VideoThumb
 import com.haris.clipai.ui.theme.Ink
@@ -120,6 +121,58 @@ fun PlayerDialog(title: String, path: String, onClose: () -> Unit) {
         title = { Text(title, maxLines = 2) },
         text = { Box(Modifier.fillMaxWidth().aspectRatio(9f / 16f)) { FilePlayer(path, Modifier.fillMaxSize()) } },
         confirmButton = { TextButton(onClick = onClose) { Text("Close", color = Neon) } }
+    )
+}
+
+@Composable
+fun ManualScriptDialog(
+    initialText: String,
+    initialTitle: String,
+    onSave: (text: String, title: String) -> Unit,
+    onClose: () -> Unit
+) {
+    var text by remember { mutableStateOf(initialText) }
+    var title by remember { mutableStateOf(initialTitle) }
+    var note by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Paste your script") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "Paste your own narration. One line or one paragraph makes one scene. No AI key is needed.",
+                    color = TextSecondary, style = MaterialTheme.typography.bodyMedium
+                )
+                OutlinedTextField(
+                    value = title, onValueChange = { title = it }, label = { Text("Title (optional)") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = text, onValueChange = { text = it; note = null },
+                    label = { Text("Script text") }, minLines = 6, modifier = Modifier.fillMaxWidth()
+                )
+                if (text.isNotBlank()) {
+                    val scenes = manualScenes(text)
+                    val words = scenes.sumOf { it.text.split(Regex("\\s+")).count { w -> w.isNotBlank() } }
+                    Text(
+                        "${scenes.size} scenes · $words words · about ${(words / 2.2).toInt()}s of narration",
+                        color = TextSecondary, style = MaterialTheme.typography.labelMedium
+                    )
+                }
+                note?.let { Text(it, color = com.haris.clipai.ui.theme.Danger, style = MaterialTheme.typography.bodyMedium) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (text.isBlank()) {
+                    note = "Paste the script text first."
+                } else onSave(text, title)
+            }) { Text("Use script", color = Neon) }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } }
     )
 }
 

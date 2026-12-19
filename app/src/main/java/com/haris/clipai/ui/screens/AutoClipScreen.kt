@@ -1,9 +1,13 @@
 package com.haris.clipai.ui.screens
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
@@ -114,6 +118,28 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
     var chat by remember { mutableStateOf<List<Double>?>(null) }
     var chatNote by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+
+    // On Android 8-9 the gallery save needs the storage permission. Hold the request until it is granted.
+    var pendingAuto by remember { mutableStateOf<AutoOptions?>(null) }
+    var permNote by remember { mutableStateOf<String?>(null) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val options = pendingAuto
+        pendingAuto = null
+        if (ok && options != null) vm.startAuto(project, options)
+        else if (!ok) permNote = "Storage permission is needed to save the clips on Android 8-9."
+    }
+    fun startAutoWithPermission(options: AutoOptions) {
+        val needs = Build.VERSION.SDK_INT < 29 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        if (needs) {
+            pendingAuto = options
+            permLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            vm.startAuto(project, options)
+        }
+    }
+
     val chatPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
@@ -145,7 +171,7 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
     LaunchedEffect(project.id) {
         if (vm.autoStartId == project.id) {
             vm.autoStartId = null
-            vm.startAuto(project, AutoOptions(5, 60, ratio, true, true, language, model, null, true))
+            startAutoWithPermission(AutoOptions(5, 60, ratio, true, true, language, model, null, true))
         }
     }
 
@@ -278,14 +304,18 @@ private fun AutoContent(vm: AppViewModel, project: VideoProject, onBack: () -> U
                     Text(it.message, color = Danger, style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(8.dp))
                 }
+                permNote?.let {
+                    Text(it, color = Danger, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                }
                 NeonButton(
                     if (done != null || failed != null) "Create clips again" else "Create clips automatically",
                     Modifier.fillMaxWidth(),
                     icon = Icons.Filled.AutoAwesome
                 ) {
                     vm.auto.dismiss()
-                    vm.startAuto(
-                        project,
+                    permNote = null
+                    startAutoWithPermission(
                         AutoOptions(if (smart) maxClips else count, seconds, ratio, face, subs, language, model, chat, smart)
                     )
                 }
