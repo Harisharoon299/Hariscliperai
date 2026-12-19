@@ -521,7 +521,26 @@ class ShortsEngine(
                 "Scenes:\n$lines\n" +
                 "Reply ONLY JSON: {\"prompts\": [\"prompt for scene 1\", \"prompt for scene 2\", ...]} " +
                 "with exactly ${p.scenes.size} items."
-            val j = gem(cfg, prompt)
+            // This step is optional: give it a hard 35 second limit, then use the scene notes.
+            // A slow or stuck AI call must never stop the video from being made.
+            val j = withContext(Dispatchers.IO) {
+                val ex = java.util.concurrent.Executors.newSingleThreadExecutor()
+                try {
+                    val fut = ex.submit<org.json.JSONObject> { AiWriter.generateJson(cfg, prompt) }
+                    try {
+                        fut.get(35, java.util.concurrent.TimeUnit.SECONDS)
+                    } catch (e: java.util.concurrent.TimeoutException) {
+                        fut.cancel(true)
+                        null
+                    } catch (e: java.util.concurrent.ExecutionException) {
+                        null
+                    }
+                } catch (e: Exception) {
+                    null
+                } finally {
+                    ex.shutdownNow()
+                }
+            } ?: return fallback
             val arr = j.optJSONArray("prompts") ?: return fallback
             return p.scenes.indices.map { i ->
                 val v = if (i < arr.length()) arr.optString(i).replace(Regex("\\s+"), " ").trim() else ""
